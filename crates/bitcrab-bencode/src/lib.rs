@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+/// Represents a Bencode value which can be an Integer, String, List, or Dictionary.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BencodeValue {
     Integer(i64),
