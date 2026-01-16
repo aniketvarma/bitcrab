@@ -1,20 +1,132 @@
-use std::collections::HashMap;
+//! # BitCrab Bencode
+//!
+//! A bencode parser for the BitTorrent protocol.
+//!
+//! Bencode is the encoding used by the BitTorrent protocol for storing and
+//! transmitting loosely structured data. It supports four data types:
+//! - Integers
+//! - Byte strings
+//! - Lists
+//! - Dictionaries
+//!
+//! # Example
+//!
+//! ```
+//! use bitcrab_bencode::parse_bencode;
+//!
+//! let data = b"d3:fooi42ee";
+//! let value = parse_bencode(data).unwrap();
+//! ```
 
+pub use std::collections::HashMap;
+
+/// Represents a bencode value.
+///
+/// Bencode supports four data types which map to Rust types as follows:
+/// - `Integer(i64)` - A signed 64-bit integer
+/// - `String(Vec<u8>)` - A byte string (not necessarily valid UTF-8)
+/// - `List(Vec<BencodeValue>)` - An ordered list of values
+/// - `Dict(HashMap<String, BencodeValue>)` - A dictionary with string keys
 #[derive(Debug, Clone, PartialEq)]
 pub enum BencodeValue {
+    /// A signed 64-bit integer.
     Integer(i64),
+    /// A byte string (raw bytes, not necessarily valid UTF-8).
     String(Vec<u8>),
+    /// An ordered list of bencode values.
     List(Vec<BencodeValue>),
+    /// A dictionary mapping string keys to bencode values.
     Dict(HashMap<String, BencodeValue>),
+}
+
+impl BencodeValue {
+    /// Returns the integer value if this is an `Integer` variant.
+    ///
+    /// # Returns
+    /// - `Some(i64)` if this is an integer
+    /// - `None` otherwise
+    pub fn get_integer(&self) -> Option<i64> {
+        if let BencodeValue::Integer(i) = self {
+            Some(*i)
+        } else {
+            None
+        }
+    }
+
+    /// Returns a reference to the byte string if this is a `String` variant.
+    ///
+    /// # Returns
+    /// - `Some(&[u8])` if this is a string
+    /// - `None` otherwise
+    pub fn get_string(&self) -> Option<&[u8]> {
+        if let BencodeValue::String(s) = self {
+            Some(s)
+        } else {
+            None
+        }
+    }
+
+    /// Returns a reference to the list if this is a `List` variant.
+    ///
+    /// # Returns
+    /// - `Some(&[BencodeValue])` if this is a list
+    /// - `None` otherwise
+    pub fn get_list(&self) -> Option<&[BencodeValue]> {
+        if let BencodeValue::List(l) = self {
+            Some(l)
+        } else {
+            None
+        }
+    }
+
+    /// Returns a reference to the dictionary if this is a `Dict` variant.
+    ///
+    /// # Returns
+    /// - `Some(&HashMap<String, BencodeValue>)` if this is a dictionary
+    /// - `None` otherwise
+    pub fn get_dict(&self) -> Option<&HashMap<String, BencodeValue>> {
+        if let BencodeValue::Dict(d) = self {
+            Some(d)
+        } else {
+            None
+        }
+    }
 }
 
 
 
-pub fn parse(data: &[u8]) -> Result<BencodeValue, String> {
+/// Parses bencode data and returns the parsed value.
+///
+/// This is the main entry point for parsing bencode data.
+///
+/// # Arguments
+/// * `data` - A byte slice containing the bencode data
+///
+/// # Returns
+/// * `Ok(BencodeValue)` - The parsed bencode value
+/// * `Err(String)` - An error message if parsing fails
+///
+/// # Example
+/// ```
+/// use bitcrab_bencode::parse_bencode;
+///
+/// let value = parse_bencode(b"i42e").unwrap();
+/// assert_eq!(value.get_integer(), Some(42));
+/// ```
+pub fn parse_bencode(data: &[u8]) -> Result<BencodeValue, String> {
     let (value, _pos) = parse_bencode_recursive(data, 0)?;
     Ok(value)
 }
 
+/// Recursively parses bencode data starting at a given position.
+///
+/// # Arguments
+/// * `data` - A byte slice containing the bencode data
+/// * `pos` - The position to start parsing from
+///
+/// # Returns
+/// * `Ok((BencodeValue, usize))` - The parsed value and the position after parsing
+/// * `Err(String)` - An error message if parsing fails
 pub fn parse_bencode_recursive(data: &[u8], pos: usize) -> Result<(BencodeValue, usize), String> {
     if pos >= data.len() {
         return Err("Unexpected end of data".to_string());
@@ -29,6 +141,17 @@ pub fn parse_bencode_recursive(data: &[u8], pos: usize) -> Result<(BencodeValue,
     }
 }
 
+/// Parses a bencode integer starting at the given position.
+///
+/// Format: `i<number>e` (e.g., `i42e` for 42, `i-3e` for -3)
+///
+/// # Arguments
+/// * `data` - A byte slice containing the bencode data
+/// * `pos` - The position of the 'i' character
+///
+/// # Returns
+/// * `Ok((BencodeValue::Integer, usize))` - The parsed integer and position after 'e'
+/// * `Err(String)` - An error message if parsing fails
 pub fn parse_integer(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), String> {
     pos += 1; // skip 'i'
     let e_pos = find_byte(data, b'e', pos).ok_or_else(|| "Missing 'e' for integer".to_string())?;
@@ -41,6 +164,17 @@ pub fn parse_integer(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize
     Ok((BencodeValue::Integer(number), e_pos + 1))
 }
 
+/// Parses a bencode string starting at the given position.
+///
+/// Format: `<length>:<contents>` (e.g., `4:spam` for "spam")
+///
+/// # Arguments
+/// * `data` - A byte slice containing the bencode data
+/// * `pos` - The position of the first digit of the length
+///
+/// # Returns
+/// * `Ok((BencodeValue::String, usize))` - The parsed string and position after it
+/// * `Err(String)` - An error message if parsing fails
 pub fn parse_string(data: &[u8], pos: usize) -> Result<(BencodeValue, usize), String> {
     let colon_pos =
         find_byte(data, b':', pos).ok_or_else(|| "Missing ':' for string".to_string())?;
@@ -50,16 +184,27 @@ pub fn parse_string(data: &[u8], pos: usize) -> Result<(BencodeValue, usize), St
         .parse::<usize>()
         .map_err(|_| "Invalid string length".to_string())?;
     let string_start = colon_pos + 1;
-    let string_end = string_start+len;
+    let string_end = string_start + len;
     if string_end > data.len() {
         return Err("String length exceeds data length".to_string());
     }
 
     let string_bytes = &data[string_start..string_end];
 
-    Ok((BencodeValue::String(string_bytes.to_vec()), string_end ))
+    Ok((BencodeValue::String(string_bytes.to_vec()), string_end))
 }
 
+/// Parses a bencode list starting at the given position.
+///
+/// Format: `l<contents>e` (e.g., `li1ei2ee` for [1, 2])
+///
+/// # Arguments
+/// * `data` - A byte slice containing the bencode data
+/// * `pos` - The position of the 'l' character
+///
+/// # Returns
+/// * `Ok((BencodeValue::List, usize))` - The parsed list and position after 'e'
+/// * `Err(String)` - An error message if parsing fails
 pub fn parse_list(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), String> {
     pos += 1; // skip 'l'
 
@@ -74,6 +219,18 @@ pub fn parse_list(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), 
     Ok((BencodeValue::List(list), pos + 1))
 }
 
+/// Parses a bencode dictionary starting at the given position.
+///
+/// Format: `d<key><value>...e` (e.g., `d3:fooi42ee` for {"foo": 42})
+/// Keys must be strings and appear in sorted order.
+///
+/// # Arguments
+/// * `data` - A byte slice containing the bencode data
+/// * `pos` - The position of the 'd' character
+///
+/// # Returns
+/// * `Ok((BencodeValue::Dict, usize))` - The parsed dictionary and position after 'e'
+/// * `Err(String)` - An error message if parsing fails
 pub fn parse_dict(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), String> {
     pos += 1; // skip 'd'
     let mut dict: HashMap<String, BencodeValue> = HashMap::new();
@@ -98,6 +255,16 @@ pub fn parse_dict(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), 
     Ok((BencodeValue::Dict(dict), pos+1))
 }
 
+/// Finds the position of a target byte in the data starting from a given position.
+///
+/// # Arguments
+/// * `data` - The byte slice to search in
+/// * `target` - The byte to find
+/// * `start` - The position to start searching from
+///
+/// # Returns
+/// * `Some(usize)` - The absolute position of the target byte
+/// * `None` - If the target byte is not found
 pub fn find_byte(data: &[u8], target: u8, start: usize) -> Option<usize> {
     let data = &data[start..];
     let byte_pos = data.iter().position(|&x| x == target);
