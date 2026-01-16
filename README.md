@@ -5,6 +5,19 @@
 ## 🚧 Current Status
 **Focus:** Parsing Bencode implementation.
 
+## 📁 Project Structure
+
+```
+bitcrab/
+├── crates/
+│   ├── bencode/      # Bencode format parser
+│   ├── torrent/      # .torrent file parser
+│   ├── tracker/      # Tracker communication (HTTP)
+│   ├── peer/         # Peer protocol (TCP)
+│   └── download/     # Download manager (async)
+└── cli/              # Command-line interface
+```
+
 ## 🎯 Goals & Roadmap
 
 This project is structured around a 4-week development plan:

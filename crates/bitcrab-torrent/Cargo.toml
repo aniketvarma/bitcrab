@@ -2,5 +2,10 @@
 name = "bitcrab-torrent"
 version = "0.1.0"
 edition = "2021"
+authors = ["Aniket Varma <aniketvarma@outlook.com>"]
+license = "MIT"
 
 [dependencies]
+bitcrab-bencode = { path = "../bitcrab-bencode" }
+sha1 = { workspace = true }
+tempfile = { workspace = true }

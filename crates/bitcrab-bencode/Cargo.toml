@@ -2,5 +2,9 @@
 name = "bitcrab-bencode"
 version = "0.1.0"
 edition = "2021"
+authors = ["Aniket Varma <aniketvarma@outlook.com>"]
+description = "Bencode parser for bitcrab BitTorrent client"
+license = "MIT"
+
 
 [dependencies]

@@ -2,3 +2,8 @@
 [workspace]
 members = ["crates/bitcrab-bencode", "crates/bitcrab-torrent"]
 resolver = "2"
+
+[workspace.dependencies]
+
+sha1 = "0.10"
+tempfile = "3.8"
