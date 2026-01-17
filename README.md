@@ -22,7 +22,7 @@ bitcrab/
 
 This project is structured around a 4-week development plan:
 
-- [ ] **Week 1:** Parse `.torrent` files (Bencode) 👈 *Currently working on this*
-- [ ] **Week 2:** Contact trackers and get peer lists
+- [x] **Week 1:** Parse `.torrent` files (Bencode) 
+- [ ] **Week 2:** Contact trackers and get peer lists👈 *Currently working on this*
 - [ ] **Week 3:** Implement BitTorrent peer protocol
 - [ ] **Week 4:** Download files from multiple peers
