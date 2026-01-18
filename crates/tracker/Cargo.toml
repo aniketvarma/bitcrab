@@ -1,0 +1,14 @@
+[package]
+name = "tracker"
+version = "0.1.0"
+edition = "2021"
+authors = ["Aniket Varma <aniketvarma@outlook.com>"]
+license = "MIT"
+
+
+[dependencies]
+bitcrab-bencode = { path = "../bitcrab-bencode" }
+bitcrab-torrent = { path = "../bitcrab-torrent" }
+urlencoding = {workspace = true}
+reqwest = {workspace = true}
+rand = {workspace = true}

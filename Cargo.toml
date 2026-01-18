@@ -1,9 +1,25 @@
 
 [workspace]
-members = ["crates/bitcrab-bencode", "crates/bitcrab-torrent"]
+members = ["crates/bitcrab-bencode", "crates/bitcrab-torrent", "crates/tracker"]
 resolver = "2"
 
 [workspace.dependencies]
-
+rand = "0.9.2"
 sha1 = "0.10"
 tempfile = "3.8"
+hex = "0.4"
+urlencoding = "2.1"
+reqwest = { version = "0.11", features = ["blocking"] }
+
+# Error handling
+anyhow = "1.0"
+thiserror = "1.0"
+
+[profile.release]
+opt-level = 3           # Maximum optimization
+lto = true              # Link-time optimization (slower build, faster runtime)
+codegen-units = 1       # Better optimizations across the whole crate
+
+[profile.dev]
+opt-level = 0           # Fast compilation
+debug = true   
