@@ -3,7 +3,7 @@
 **BitCrab** is a fully functional fast BitTorrent client Cli . It is being built from scratch in **Rust**.
 
 ## 🚧 Current Status
-**Focus:** Parsing Bencode implementation.
+**Week 3:** Implement BitTorrent peer protocol
 
 ## 📁 Project Structure
 
@@ -22,7 +22,7 @@ bitcrab/
 
 This project is structured around a 4-week development plan:
 
-- [x] **Week 1:** Parse `.torrent` files (Bencode) 
-- [ ] **Week 2:** Contact trackers and get peer lists👈 *Currently working on this*
-- [ ] **Week 3:** Implement BitTorrent peer protocol
+- [ ] **Week 1:** Parse `.torrent` files (Bencode) 
+- [ ] **Week 2:** Contact trackers and get peer lists
+- [x] **Week 3:** Implement BitTorrent peer protocol👈 *Currently working on this*
 - [ ] **Week 4:** Download files from multiple peers
