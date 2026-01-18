@@ -164,7 +164,9 @@ fn test_parse_tracker_response_invalid_peers_length() {
     let result = parse_tracker_response(&bencode);
 
     assert!(result.is_err());
-    assert!(result.unwrap_err().contains("Invalid peers binary string length"));
+    assert!(result
+        .unwrap_err()
+        .contains("Invalid peers binary string length"));
 }
 
 #[test]

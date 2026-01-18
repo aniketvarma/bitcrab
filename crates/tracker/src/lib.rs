@@ -17,7 +17,7 @@
 //! - [`parse_tracker_response`] - Parses the bencode-encoded tracker response
 //! - [`get_peers`] - High-level function that combines all steps to get peer list
 
-use bitcrab_bencode::{BencodeValue, parse_bencode};
+use bitcrab_bencode::{parse_bencode, BencodeValue};
 use bitcrab_torrent::TorrentFile;
 use rand::Rng;
 use std::net::Ipv4Addr;
@@ -229,8 +229,8 @@ pub fn parse_tracker_response(bencode: &BencodeValue) -> Result<TrackerResponse,
     // Check for failure response first
     // Trackers return "failure reason" key when request is rejected
     if let Some(BencodeValue::String(reason)) = dict.get("failure reason") {
-        let reason_str = std::str::from_utf8(reason)
-            .map_err(|_| "Invalid UTF-8 in failure reason")?;
+        let reason_str =
+            std::str::from_utf8(reason).map_err(|_| "Invalid UTF-8 in failure reason")?;
         return Err(format!("Tracker failure reason: {}", reason_str));
     }
 
@@ -239,7 +239,7 @@ pub fn parse_tracker_response(bencode: &BencodeValue) -> Result<TrackerResponse,
     let interval = dict
         .get("interval")
         .and_then(|v| v.get_integer()) // If field exists AND is int, get it
-        .unwrap_or(1800);              // Otherwise (missing OR wrong type), use default
+        .unwrap_or(1800); // Otherwise (missing OR wrong type), use default
 
     // Extract compact peer list
     // Format: concatenated 6-byte entries (4 bytes IP + 2 bytes port)
@@ -266,10 +266,7 @@ pub fn parse_tracker_response(bencode: &BencodeValue) -> Result<TrackerResponse,
         })
         .collect();
 
-    Ok(TrackerResponse {
-        interval,
-        peers,
-    })
+    Ok(TrackerResponse { interval, peers })
 }
 
 /// High-level function to contact a tracker and retrieve the peer list.
@@ -301,7 +298,11 @@ pub fn parse_tracker_response(bencode: &BencodeValue) -> Result<TrackerResponse,
 /// let response = get_peers(&torrent, &peer_id, 6881)?;
 /// println!("Found {} peers", response.peers.len());
 /// ```
-pub fn get_peers(torrent_metadata: &TorrentFile, peer_id: &str, port: u16) -> Result<TrackerResponse, String> {
+pub fn get_peers(
+    torrent_metadata: &TorrentFile,
+    peer_id: &str,
+    port: u16,
+) -> Result<TrackerResponse, String> {
     // Step 1: Build the tracker announce URL
     let tracker_url = build_tracker_url(
         torrent_metadata,
@@ -324,4 +325,3 @@ pub fn get_peers(torrent_metadata: &TorrentFile, peer_id: &str, port: u16) -> Re
 
 #[cfg(test)]
 mod tests;
-

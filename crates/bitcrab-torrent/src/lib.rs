@@ -243,12 +243,17 @@ impl TorrentFile {
         }
     }
 
-
-    pub fn total_size(&self) ->i64 {
-        if let Some(i) = self.length{
+    pub fn total_size(&self) -> i64 {
+        if let Some(i) = self.length {
             return i;
-        }else {
-            let total_size = self.files.as_ref().unwrap().iter().map(|file| file.length).sum();
+        } else {
+            let total_size = self
+                .files
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|file| file.length)
+                .sum();
             return total_size;
         }
     }
