@@ -1,0 +1,9 @@
+[package]
+name = "manager"
+version = "0.1.0"
+edition = "2021"
+authors = ["Aniket Varma <aniketvarma@outlook.com>"]
+license = "MIT"
+
+[dependencies]
+tokio = { workspace = true }

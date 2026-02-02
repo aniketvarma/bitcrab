@@ -1,0 +1,17 @@
+[package]
+name = "peer-protocol"
+version = "0.1.0"
+edition = "2021"
+authors = ["Aniket Varma <aniketvarma@outlook.com>"]
+license = "MIT"
+
+[dependencies]
+bitcrab-bencode = { path = "../bitcrab-bencode" }
+bitcrab-torrent = { path = "../bitcrab-torrent" }
+tracker = { path = "../tracker" }
+sha1 = { workspace = true }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+futures = { workspace = true }
