@@ -30,6 +30,7 @@ dependencies = [
  "bitcrab-bencode",
  "sha1",
  "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -583,6 +584,7 @@ name = "manager"
 version = "0.1.0"
 dependencies = [
  "sha1",
+ "thiserror",
  "tokio",
 ]
 
@@ -1222,6 +1224,7 @@ dependencies = [
  "bitcrab-torrent",
  "rand",
  "reqwest",
+ "thiserror",
  "tokio",
  "urlencoding",
 ]

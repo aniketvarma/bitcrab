@@ -1,5 +1,15 @@
 use std::collections::HashMap;
 use tokio::sync::{mpsc, oneshot};
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum ManagerError {
+    #[error("Failed to create file: {0}")]
+    FileCreate(#[from] std::io::Error),
+    
+    #[error("Missing piece {0}")]
+    MissingPiece(u32),
+}
 
 pub const BLOCK_SIZE: u32 = 16 * 1024; // 16 KB
 

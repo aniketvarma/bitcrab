@@ -6,6 +6,31 @@ use tokio::sync::mpsc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Decoder, Encoder, Framed};
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum PeerError {
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+    
+    #[error("Invalid handshake: {0}")]
+    InvalidHandshake(String),
+    
+    #[error("Info hash mismatch")]
+    InfoHashMismatch,
+    
+    #[error("Connection closed")]
+    ConnectionClosed,
+    
+    #[error("Peer choked us")]
+    PeerChoked,
+    
+    #[error("Invalid message format")]
+    InvalidMessage,
+    
+    #[error("Timeout waiting for block")]
+    BlockTimeout,
+}
 
 #[cfg(test)]
 mod tests;

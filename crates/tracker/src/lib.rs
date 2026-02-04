@@ -23,6 +23,31 @@ use rand::Rng;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 use tokio::net::UdpSocket;
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum TrackerError {
+    #[error("HTTP request failed: {0}")]
+    HttpRequest(#[from] reqwest::Error),
+    
+    #[error("Failed to parse tracker response: {0}")]
+    ParseResponse(String),
+    
+    #[error("Tracker returned error: {0}")]
+    TrackerFailure(String),
+    
+    #[error("Invalid peer data: {0}")]
+    InvalidPeerData(String),
+    
+    #[error("UDP operation failed: {0}")]
+    UdpError(#[from] std::io::Error),
+    
+    #[error("Connection timeout")]
+    Timeout,
+    
+    #[error("Invalid response from tracker")]
+    InvalidResponse,
+}
 
 /// Represents a peer in the BitTorrent swarm.
 ///
