@@ -25,34 +25,67 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Number of pieces: {}", torrent.pieces.len());
     
     // Get peers from tracker
-    println!("\nContacting tracker: {}", torrent.announce);
     let peer_id = tracker::generate_peer_id();
     
-    let tracker_response = if torrent.announce.starts_with("udp://") {
-        // UDP tracker (async)
-        tracker::get_peers_udp(
-            &torrent.announce,
-            &torrent.info_hash,
-            &peer_id,
-            6881,
-            torrent.total_size(),
-        )
-        .await?
-    } else if torrent.announce.starts_with("http://") || torrent.announce.starts_with("https://") {
-        // HTTP tracker (blocking, run in separate thread)
-        let torrent_clone = torrent.clone();
-        let peer_id_clone = peer_id.clone();
-        tokio::task::spawn_blocking(move || {
-            tracker::get_peers(&torrent_clone, &peer_id_clone, 6881)
-        })
-        .await
-        .map_err(|e| format!("Task join error: {}", e))??
-    } else {
-        eprintln!("Error: Unsupported tracker protocol");
-        std::process::exit(1);
+    let tracker_response = {
+        let mut last_error = String::new();
+        let mut found_peers = None;
+        
+        // Try primary tracker first
+        let trackers_to_try = if torrent.announce_list.is_empty() {
+            vec![torrent.announce.clone()]
+        } else {
+            torrent.announce_list.clone()
+        };
+        
+        for tracker_url in &trackers_to_try {
+            println!("\nContacting tracker: {}", tracker_url);
+            
+            let result = if tracker_url.starts_with("udp://") {
+                tracker::get_peers_udp(
+                    tracker_url,
+                    &torrent.info_hash,
+                    &peer_id,
+                    6881,
+                    torrent.total_size(),
+                )
+                .await
+            } else if tracker_url.starts_with("http://") || tracker_url.starts_with("https://") {
+                let torrent_clone = torrent.clone();
+                let peer_id_clone = peer_id.clone();
+                let tracker_url_clone = tracker_url.clone();
+                
+                tokio::task::spawn_blocking(move || {
+                    // Temporarily update announce for this request
+                    let mut temp_torrent = torrent_clone;
+                    temp_torrent.announce = tracker_url_clone;
+                    tracker::get_peers(&temp_torrent, &peer_id_clone, 6881)
+                })
+                .await
+                .map_err(|e| format!("Task join error: {}", e))?
+            } else {
+                Err(format!("Unsupported tracker protocol: {}", tracker_url))
+            };
+            
+            match result {
+                Ok(response) if !response.peers().is_empty() => {
+                    println!("✓ Found {} peers", response.peers().len());
+                    found_peers = Some(response);
+                    break;
+                }
+                Ok(_) => {
+                    last_error = format!("No peers returned");
+                    println!("✗ No peers available");
+                }
+                Err(e) => {
+                    last_error = e.to_string();
+                    println!("✗ Error: {}", e);
+                }
+            }
+        }
+        
+        found_peers.ok_or(format!("All trackers failed. Last error: {}", last_error))?
     };
-    
-    println!("Found {} peers", tracker_response.peers().len());
     
     if tracker_response.peers().is_empty() {
         eprintln!("No peers available for this torrent");

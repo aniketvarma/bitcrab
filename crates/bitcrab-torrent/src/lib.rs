@@ -18,6 +18,9 @@ pub struct TorrentFile {
     /// URL of the tracker server.
     pub announce: String,
 
+    /// List of backup tracker URLs.
+    pub announce_list: Vec<String>,
+
     /// Name of the file or directory.
     pub name: String,
 
@@ -91,45 +94,50 @@ impl TorrentFile {
             hasher.finalize().into()
         };
 
-        // Step 6: Extract the tracker URL (announce or announce-list)
-        // Try 'announce' first, if not present, use first from 'announce-list'
-        let announce: String = {
-            if let Some(announce_value) = dict.get("announce") {
+        // Step 6: Extract tracker URLs (announce and announce-list)
+        let (announce, announce_list): (String, Vec<String>) = {
+            let mut trackers = Vec::new();
+            
+            // Try 'announce' first
+            let primary = if let Some(announce_value) = dict.get("announce") {
                 let announce_bytes = announce_value
                     .get_string()
                     .ok_or("'announce' field is not a string")?;
-                String::from_utf8(announce_bytes.to_vec()).map_err(|e| {
-                    format!(
-                        "Invalid tracker url string bytes for utf-8 encoding : {}",
-                        e
-                    )
-                })?
-            } else if let Some(announce_list_value) = dict.get("announce-list") {
-                // announce-list is a list of lists of trackers
-                let announce_list = announce_list_value
-                    .get_list()
-                    .ok_or("'announce-list' is not a list")?;
-                
-                // Get first tier
-                let first_tier = announce_list
-                    .get(0)
-                    .ok_or("'announce-list' is empty")?
-                    .get_list()
-                    .ok_or("First tier in announce-list is not a list")?;
-                
-                // Get first tracker from first tier
-                let tracker_bytes = first_tier
-                    .get(0)
-                    .ok_or("First tier is empty")?
-                    .get_string()
-                    .ok_or("Tracker URL is not a string")?;
-                
-                String::from_utf8(tracker_bytes.to_vec()).map_err(|e| {
+                let url = String::from_utf8(announce_bytes.to_vec()).map_err(|e| {
                     format!("Invalid tracker url encoding: {}", e)
-                })?
+                })?;
+                Some(url)
+            } else {
+                None
+            };
+            
+            // Collect all trackers from announce-list
+            if let Some(announce_list_value) = dict.get("announce-list") {
+                if let Some(list) = announce_list_value.get_list() {
+                    for tier in list {
+                        if let Some(tier_list) = tier.get_list() {
+                            for tracker in tier_list {
+                                if let Some(tracker_bytes) = tracker.get_string() {
+                                    if let Ok(url) = String::from_utf8(tracker_bytes.to_vec()) {
+                                        trackers.push(url);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            
+            // Use primary or first from list
+            let announce = if let Some(url) = primary {
+                url
+            } else if let Some(first) = trackers.get(0) {
+                first.clone()
             } else {
                 return Err("Missing both 'announce' and 'announce-list' fields".to_string());
-            }
+            };
+            
+            (announce, trackers)
         };
 
         // Step 7: Get the info dictionary containing file metadata
@@ -203,6 +211,7 @@ impl TorrentFile {
 
             Ok(TorrentFile {
                 announce,
+                announce_list,
                 name,
                 piece_length,
                 pieces,
@@ -257,6 +266,7 @@ impl TorrentFile {
 
             Ok(TorrentFile {
                 announce,
+                announce_list,
                 name,
                 piece_length,
                 pieces,
