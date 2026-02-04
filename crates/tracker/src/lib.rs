@@ -415,10 +415,30 @@ async fn send_connect_request(socket: &UdpSocket, tracker_addr: &str) -> Result<
 
     // Receive response with timeout
     let mut response = vec![0u8; 16];
-    let result = tokio::time::timeout(Duration::from_secs(5), socket.recv(&mut response)).await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        socket.recv_from(&mut response)
+    ).await;
 
     match result {
-        Ok(Ok(_)) => {
+        Ok(Ok((len, _addr))) => {
+            // Validate response length
+            if len < 16 {
+                return Err(format!("Connect response too short: {} bytes", len));
+            }
+            
+            // Validate action (should be 0)
+            let action = u32::from_be_bytes([response[0], response[1], response[2], response[3]]);
+            if action != 0 {
+                return Err(format!("Invalid action in connect response: {}", action));
+            }
+            
+            // Validate transaction ID
+            let response_transaction_id = u32::from_be_bytes([response[4], response[5], response[6], response[7]]);
+            if response_transaction_id != transaction_id {
+                return Err("Transaction ID mismatch in connect response".to_string());
+            }
+            
             // Parse connection_id from response
             let mut connection_id_bytes = [0u8; 8];
             connection_id_bytes.copy_from_slice(&response[8..16]);
@@ -477,23 +497,52 @@ async fn send_announce_request(
 
     // Receive response with timeout
     let mut response = vec![0u8; 2048];
-    let result = tokio::time::timeout(Duration::from_secs(5), socket.recv(&mut response)).await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        socket.recv_from(&mut response)
+    ).await;
 
     let len = match result {
-        Ok(Ok(len)) => len,
+        Ok(Ok((len, _addr))) => {
+            // Validate minimum response length
+            if len < 20 {
+                return Err(format!("Announce response too short: {} bytes", len));
+            }
+            
+            // Validate action (should be 1)
+            let action = u32::from_be_bytes([response[0], response[1], response[2], response[3]]);
+            if action != 1 {
+                // Check if it's an error response (action=3)
+                if action == 3 {
+                    let error_msg = String::from_utf8_lossy(&response[8..len]);
+                    return Err(format!("Tracker error: {}", error_msg));
+                }
+                return Err(format!("Invalid action in announce response: {}", action));
+            }
+            
+            // Validate transaction ID
+            let response_transaction_id = u32::from_be_bytes([response[4], response[5], response[6], response[7]]);
+            if response_transaction_id != transaction_id {
+                return Err("Transaction ID mismatch in announce response".to_string());
+            }
+            
+            len
+        }
         Ok(Err(e)) => return Err(format!("Failed to receive announce response: {}", e)),
         Err(_) => return Err("Announce request timed out".to_string()),
     };
 
     // Parse peers (starting at byte 20, 6 bytes per peer)
     let mut peers = Vec::new();
-    let peer_data = &response[20..len];
+    if len > 20 {
+        let peer_data = &response[20..len];
 
-    for chunk in peer_data.chunks(6) {
-        if chunk.len() == 6 {
-            let ip = Ipv4Addr::new(chunk[0], chunk[1], chunk[2], chunk[3]);
-            let port = u16::from_be_bytes([chunk[4], chunk[5]]);
-            peers.push(Peer { ip, port });
+        for chunk in peer_data.chunks(6) {
+            if chunk.len() == 6 {
+                let ip = Ipv4Addr::new(chunk[0], chunk[1], chunk[2], chunk[3]);
+                let port = u16::from_be_bytes([chunk[4], chunk[5]]);
+                peers.push(Peer { ip, port });
+            }
         }
     }
 

@@ -703,16 +703,12 @@ dependencies = [
 name = "peer-protocol"
 version = "0.1.0"
 dependencies = [
- "bitcrab-bencode",
- "bitcrab-torrent",
  "bytes",
  "futures",
  "manager",
- "sha1",
  "thiserror",
  "tokio",
  "tokio-util",
- "tracker",
 ]
 
 [[package]]
