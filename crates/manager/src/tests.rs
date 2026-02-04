@@ -1,6 +1,4 @@
-#[cfg(test)]
-mod tests {
-    use crate::{Bitfield, DownloadManager, PieceJob};
+use crate::{Bitfield, DownloadManager, PieceJob};
 
     #[test]
     fn test_bitfield_has_piece() {
@@ -85,4 +83,3 @@ mod tests {
         // Cleanup
         let _ = std::fs::remove_file(temp_path);
     }
-}

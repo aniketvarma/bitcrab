@@ -1,6 +1,4 @@
-#[cfg(test)]
-mod tests {
-    use crate::{Handshake, PeerMessage, Piece, Request};
+use crate::{Handshake, PeerMessage, Piece, Request};
 
     #[test]
     fn test_handshake_creation() {
@@ -49,7 +47,7 @@ mod tests {
         let result = Handshake::from_bytes(&short_bytes);
 
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Invalid handshake length"));
+        assert!(matches!(result.unwrap_err(), crate::PeerError::InvalidHandshake(_)));
     }
 
     #[test]
@@ -60,9 +58,7 @@ mod tests {
         let result = Handshake::from_bytes(&bytes);
 
         assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .contains("Invalid protocol string length"));
+        assert!(matches!(result.unwrap_err(), crate::PeerError::InvalidHandshake(_)));
     }
 
     #[test]
@@ -119,4 +115,3 @@ mod tests {
 
         let _cancel = PeerMessage::Cancel(request);
     }
-}

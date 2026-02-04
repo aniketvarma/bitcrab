@@ -1,7 +1,13 @@
+//! # Download Manager
+//!
+//! Coordinates piece distribution across multiple peer workers.
+//! Handles piece assignment, verification, timeout, and file writing.
+
 use std::collections::HashMap;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
+/// Errors that can occur during download management
 #[derive(Error, Debug)]
 pub enum ManagerError {
     #[error("Failed to create file: {0}")]
@@ -11,16 +17,27 @@ pub enum ManagerError {
     MissingPiece(u32),
 }
 
+/// Standard block size for piece requests (16 KB)
 pub const BLOCK_SIZE: u32 = 16 * 1024; // 16 KB
 
 #[cfg(test)]
 mod tests;
 
+/// Represents which pieces a peer has available.
+/// 
+/// Uses a compact bit representation where each bit indicates
+/// whether the peer has the piece at that index.
 #[derive(Debug, Clone)]
 pub struct Bitfield(pub Vec<u8>);
 
 impl Bitfield {
     /// Checks if the peer has the specified piece.
+    /// 
+    /// # Arguments
+    /// * `index` - Piece index to check
+    /// 
+    /// # Returns
+    /// `true` if peer has the piece, `false` otherwise
     pub fn has_piece(&self, index: usize) -> bool {
         let byte_index = index / 8;
         let bit_index_in_byte = 7 - (index % 8);
@@ -33,12 +50,16 @@ impl Bitfield {
     }
 }
 
+/// Represents a piece download assignment for a peer.
 #[derive(Debug)]
 pub struct PieceJob {
+    /// Index of the piece to download
     pub piece_index: u32,
+    /// Length of this piece in bytes (last piece may be smaller)
     pub piece_length: u32,
 }
 
+/// Messages sent from peer workers to the download manager.
 #[derive(Debug)]
 pub enum PeerToManagerMsg {
     RequestJob {
@@ -53,7 +74,14 @@ pub enum PeerToManagerMsg {
     },
 }
 
-/// Manages piece distribution across peer workers
+/// Manages piece distribution across peer workers.
+/// 
+/// Coordinates downloading by:
+/// - Assigning pieces to available peers based on their bitfield
+/// - Tracking in-progress pieces with timestamps for timeout detection
+/// - Verifying downloaded pieces against SHA1 hashes
+/// - Requeuing failed or stale pieces
+/// - Writing completed pieces to disk
 pub struct DownloadManager {
     /// Pieces waiting to be downloaded
     pending_pieces: Vec<u32>,
@@ -100,6 +128,20 @@ impl DownloadManager {
         (manager, tx)
     }
 
+    /// Main event loop for download management.
+    /// 
+    /// # Workflow
+    /// 1. Listen for peer messages (job requests, piece submissions)
+    /// 2. Assign pieces to peers based on their bitfield
+    /// 3. Verify and save completed pieces
+    /// 4. Check every 10 seconds for stale pieces (timeout)
+    /// 5. Continue until all channels close
+    /// 
+    /// # Timeout Strategy
+    /// tokio::select! checks:
+    /// - Incoming messages from peers
+    /// - 10-second interval timer for requeue checks
+    /// - Channel closure (all peers disconnected)
     pub async fn run(&mut self) {
         let mut requeue_interval = tokio::time::interval(std::time::Duration::from_secs(10));
 
@@ -139,7 +181,16 @@ impl DownloadManager {
         }
     }
 
-    /// Find a piece the peer can download
+    /// Assigns a piece to a peer based on availability.
+    /// 
+    /// # Selection Algorithm
+    /// 1. Find first pending piece that peer has (from bitfield)
+    /// 2. Remove from pending queue
+    /// 3. Add to in-progress with current timestamp
+    /// 4. Calculate piece length (last piece may be smaller)
+    /// 
+    /// # Returns
+    /// Some(PieceJob) if assignment successful, None if no suitable piece
     fn assign_piece(&mut self, bitfield: &Bitfield) -> Option<PieceJob> {
         // Find first pending piece that peer has
         let piece_index = self
@@ -168,7 +219,16 @@ impl DownloadManager {
         })
     }
 
-    /// Verify piece hash and save it
+    /// Verifies piece integrity and stores if valid.
+    /// 
+    /// # Verification Process
+    /// 1. Calculate SHA1 hash of downloaded data
+    /// 2. Compare with expected hash from .torrent
+    /// 3. If match: save piece and increment counter
+    /// 4. If mismatch: requeue piece for retry
+    /// 
+    /// # Returns
+    /// true if piece is valid, false otherwise
     fn verify_and_save_piece(&mut self, piece_index: u32, data: Vec<u8>) -> bool {
         // Calculate hash of downloaded data
         use sha1::{Digest, Sha1};
@@ -204,26 +264,31 @@ impl DownloadManager {
         }
     }
 
-    /// Write all downloaded pieces to file
-    pub fn write_to_file(&self, file_path: &std::path::Path) -> Result<(), String> {
+    /// Assembles downloaded pieces into complete file.
+    /// 
+    /// # Process
+    /// 1. Create output file
+    /// 2. Write pieces in sequential order (0 to N-1)
+    /// 3. Verify all pieces are present
+    /// 
+    /// Pieces are stored as HashMap during download,
+    /// then written in correct order to produce final file.
+    pub fn write_to_file(&self, file_path: &std::path::Path) -> Result<(), ManagerError> {
         use std::fs::File;
         use std::io::Write;
 
-        let mut file =
-            File::create(file_path).map_err(|e| format!("Failed to create file: {}", e))?;
+        let mut file = File::create(file_path)?;
 
         // Write pieces in order
         for i in 0..self.total_pieces {
             if let Some(piece_data) = self.pieces.get(&i) {
-                file.write_all(piece_data)
-                    .map_err(|e| format!("Failed to write piece {}: {}", i, e))?;
+                file.write_all(piece_data)?;
             } else {
-                return Err(format!("Missing piece {}", i));
+                return Err(ManagerError::MissingPiece(i));
             }
         }
 
-        file.flush()
-            .map_err(|e| format!("Failed to flush file: {}", e))?;
+        file.flush()?;
 
         Ok(())
     }
