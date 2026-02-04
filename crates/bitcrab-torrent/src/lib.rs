@@ -77,7 +77,7 @@ impl TorrentFile {
     ///
     /// # Returns
     /// * `Ok(TorrentFile)` - The parsed torrent metadata
-    /// * `Err(String)` - An error message if parsing fails
+    /// * `Err(TorrentError)` - Error if file reading, parsing, or validation fails
     ///
     /// # Example
     /// ```ignore
@@ -174,7 +174,7 @@ impl TorrentFile {
         let name: String = {
             let name_bytes = info_dict
                 .get("name")
-                .ok_or_else(|| TorrentError::MissingField("Name filed's value not found".into()))?
+                .ok_or_else(|| TorrentError::MissingField("Name field's value not found".into()))?
                 .get_string()
                 .ok_or_else(|| TorrentError::InvalidStructure("Name field's value is not a string".into()))?;
             String::from_utf8(name_bytes.to_vec())?

@@ -1,7 +1,7 @@
 //! # Tracker Communication Module
 //!
-//! This module handles communication with BitTorrent trackers using the HTTP protocol.
-//! It implements the tracker announce protocol as defined in BEP 3.
+//! This module handles communication with BitTorrent trackers using HTTP and UDP protocols.
+//! It implements the tracker announce protocol as defined in BEP 3 (HTTP) and BEP 15 (UDP).
 //!
 //! ## Overview
 //!
@@ -45,8 +45,14 @@ pub enum TrackerError {
     #[error("Connection timeout")]
     Timeout,
 
-    #[error("Invalid response from tracker")]
-    InvalidResponse,
+    #[error("Invalid response from tracker: {0}")]
+    InvalidResponse(String),
+
+    #[error("Unsupported tracker protocol: {0}")]
+    UnsupportedProtocol(String),
+
+    #[error("Background task failed: {0}")]
+    TaskJoin(String),
 }
 
 /// Represents a peer in the BitTorrent swarm.
@@ -144,7 +150,7 @@ pub fn generate_peer_id() -> String {
 /// # Returns
 ///
 /// * `Ok(String)` - The complete tracker URL with query parameters
-/// * `Err(String)` - Error message if URL construction fails
+/// * `Err(TrackerError)` - Error if URL construction fails
 ///
 /// # Query Parameters
 ///
@@ -204,7 +210,7 @@ pub fn build_tracker_url(
 /// # Returns
 ///
 /// * `Ok(Vec<u8>)` - Raw response bytes (bencode-encoded tracker response)
-/// * `Err(String)` - Error message describing the failure
+/// * `Err(TrackerError)` - Error describing the failure
 ///
 /// # Errors
 ///
@@ -247,7 +253,9 @@ pub fn make_http_request(url: &str) -> Result<Vec<u8>, TrackerError> {
 /// # Returns
 ///
 /// * `Ok(TrackerResponse)` - Parsed response with interval and peer list
-/// * `Err(String)` - Error message (including tracker-reported failures)
+/// * `Err(TrackerError)` - Returns `ParseResponse` for invalid structure/encoding,
+///   `TrackerFailure` for tracker-reported errors, or `InvalidPeerData` for
+///   malformed peer data
 ///
 /// # Response Format
 ///
@@ -331,7 +339,7 @@ pub fn parse_tracker_response(bencode: &BencodeValue) -> Result<TrackerResponse,
 /// # Returns
 ///
 /// * `Ok(TrackerResponse)` - Contains peer list and re-announce interval
-/// * `Err(String)` - Error message if any step fails
+/// * `Err(TrackerError)` - Error if any step fails
 ///
 /// # Example
 ///
@@ -367,7 +375,6 @@ pub fn get_peers(
     Ok(parsed_tracker_response)
 }
 
-/// Contact UDP tracker (BEP 15)
 /// Contact UDP tracker for peer list (BEP 15).
 /// 
 /// # UDP Tracker Protocol
@@ -386,12 +393,12 @@ pub fn get_peers(
 /// * `info_hash` - 20-byte torrent identifier
 /// * `peer_id` - 20-byte client identifier
 /// * `port` - Client listening port
-/// * `downloaded` - Bytes downloaded so far
 /// * `left` - Bytes remaining to download
-/// * `uploaded` - Bytes uploaded so far
 /// 
 /// # Returns
-/// Vec of peer socket addresses
+/// 
+/// * `Ok(TrackerResponse)` - Contains peer list and re-announce interval
+/// * `Err(TrackerError)` - Error if connection, validation, or parsing fails
 pub async fn get_peers_udp(
     tracker_url: &str,
     info_hash: &[u8; 20],
@@ -402,7 +409,7 @@ pub async fn get_peers_udp(
     // Parse URL to get host and port
     let url = tracker_url
         .strip_prefix("udp://")
-        .ok_or_else(|| TrackerError::ParseResponse("Not a UDP tracker".into()))?;
+        .ok_or_else(|| TrackerError::UnsupportedProtocol(tracker_url.to_string()))?;
 
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
 
@@ -471,20 +478,29 @@ async fn send_connect_request(socket: &UdpSocket, tracker_addr: &str) -> Result<
         Ok(Ok((len, _addr))) => {
             // Validate response length
             if len < 16 {
-                return Err(TrackerError::InvalidResponse);
+                return Err(TrackerError::InvalidResponse(format!(
+                    "connect response too short: got {} bytes, expected 16",
+                    len
+                )));
             }
 
             // Validate action (should be 0)
             let action = u32::from_be_bytes([response[0], response[1], response[2], response[3]]);
             if action != 0 {
-                return Err(TrackerError::InvalidResponse);
+                return Err(TrackerError::InvalidResponse(format!(
+                    "connect response has wrong action: got {}, expected 0",
+                    action
+                )));
             }
 
             // Validate transaction ID
             let response_transaction_id =
                 u32::from_be_bytes([response[4], response[5], response[6], response[7]]);
             if response_transaction_id != transaction_id {
-                return Err(TrackerError::InvalidResponse);
+                return Err(TrackerError::InvalidResponse(format!(
+                    "transaction ID mismatch: got {}, expected {}",
+                    response_transaction_id, transaction_id
+                )));
             }
 
             // Parse connection_id from response
@@ -497,6 +513,30 @@ async fn send_connect_request(socket: &UdpSocket, tracker_addr: &str) -> Result<
     }
 }
 
+/// Step 2 of UDP tracker protocol: Send announce request.
+/// 
+/// # Request Format (98 bytes)
+/// - 0-7: Connection ID (from connect response)
+/// - 8-11: Action (1 for announce)
+/// - 12-15: Transaction ID (random, for validation)
+/// - 16-35: Info hash (20 bytes)
+/// - 36-55: Peer ID (20 bytes)
+/// - 56-63: Downloaded (8 bytes)
+/// - 64-71: Left (8 bytes)
+/// - 72-79: Uploaded (8 bytes)
+/// - 80-83: Event (0=none, 1=completed, 2=started, 3=stopped)
+/// - 84-87: IP address (0 for default)
+/// - 88-91: Key (random)
+/// - 92-95: Num want (-1 for default)
+/// - 96-97: Port (2 bytes)
+/// 
+/// # Response Format (20+ bytes)
+/// - 0-3: Action (1 for announce, 3 for error)
+/// - 4-7: Transaction ID (must match request)
+/// - 8-11: Interval (seconds until re-announce)
+/// - 12-15: Leechers count
+/// - 16-19: Seeders count
+/// - 20+: Peer list (6 bytes per peer: 4 IP + 2 port)
 async fn send_announce_request(
     socket: &UdpSocket,
     tracker_addr: &str,
@@ -549,7 +589,10 @@ async fn send_announce_request(
         Ok(Ok((len, _addr))) => {
             // Validate minimum response length
             if len < 20 {
-                return Err(TrackerError::InvalidResponse);
+                return Err(TrackerError::InvalidResponse(format!(
+                    "announce response too short: got {} bytes, expected at least 20",
+                    len
+                )));
             }
 
             // Validate action (should be 1)
@@ -560,14 +603,20 @@ async fn send_announce_request(
                     let error_msg = String::from_utf8_lossy(&response[8..len]);
                     return Err(TrackerError::TrackerFailure(error_msg.to_string()));
                 }
-                return Err(TrackerError::InvalidResponse);
+                return Err(TrackerError::InvalidResponse(format!(
+                    "announce response has wrong action: got {}, expected 1",
+                    action
+                )));
             }
 
             // Validate transaction ID
             let response_transaction_id =
                 u32::from_be_bytes([response[4], response[5], response[6], response[7]]);
             if response_transaction_id != transaction_id {
-                return Err(TrackerError::InvalidResponse);
+                return Err(TrackerError::InvalidResponse(format!(
+                    "transaction ID mismatch: got {}, expected {}",
+                    response_transaction_id, transaction_id
+                )));
             }
 
             len

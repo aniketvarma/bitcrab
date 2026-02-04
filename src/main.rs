@@ -82,9 +82,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tracker::get_peers(&temp_torrent, &peer_id_clone, 6881)
                 })
                 .await
-                .map_err(|e| tracker::TrackerError::ParseResponse(format!("Task join error: {}", e)))?
+                .map_err(|e| tracker::TrackerError::TaskJoin(e.to_string()))?
             } else {
-                Err(tracker::TrackerError::ParseResponse(format!("Unsupported tracker protocol: {}", tracker_url)))
+                Err(tracker::TrackerError::UnsupportedProtocol(tracker_url.clone()))
             };
 
             match result {
@@ -104,7 +104,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        found_peers.ok_or(format!("All trackers failed. Last error: {}", last_error))?
+        found_peers.ok_or_else(|| {
+            tracker::TrackerError::TrackerFailure(format!("All trackers failed. Last error: {}", last_error))
+        })?
     };
 
     if tracker_response.peers().is_empty() {
