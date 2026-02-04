@@ -8,6 +8,25 @@
 use bitcrab_bencode::*;
 use sha1::{Digest, Sha1};
 use std::{collections::HashMap, path::PathBuf};
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum TorrentError {
+    #[error("Failed to read torrent file: {0}")]
+    FileRead(#[from] std::io::Error),
+
+    #[error("Failed to parse bencode: {0}")]
+    BencodeParse(String),
+
+    #[error("Invalid torrent structure: {0}")]
+    InvalidStructure(String),
+
+    #[error("Invalid UTF-8 encoding: {0}")]
+    InvalidEncoding(#[from] std::string::FromUtf8Error),
+
+    #[error("Missing required field: {0}")]
+    MissingField(String),
+}
 
 /// Represents a parsed `.torrent` file.
 ///
@@ -97,20 +116,19 @@ impl TorrentFile {
         // Step 6: Extract tracker URLs (announce and announce-list)
         let (announce, announce_list): (String, Vec<String>) = {
             let mut trackers = Vec::new();
-            
+
             // Try 'announce' first
             let primary = if let Some(announce_value) = dict.get("announce") {
                 let announce_bytes = announce_value
                     .get_string()
                     .ok_or("'announce' field is not a string")?;
-                let url = String::from_utf8(announce_bytes.to_vec()).map_err(|e| {
-                    format!("Invalid tracker url encoding: {}", e)
-                })?;
+                let url = String::from_utf8(announce_bytes.to_vec())
+                    .map_err(|e| format!("Invalid tracker url encoding: {}", e))?;
                 Some(url)
             } else {
                 None
             };
-            
+
             // Collect all trackers from announce-list
             if let Some(announce_list_value) = dict.get("announce-list") {
                 if let Some(list) = announce_list_value.get_list() {
@@ -127,7 +145,7 @@ impl TorrentFile {
                     }
                 }
             }
-            
+
             // Use primary or first from list
             let announce = if let Some(url) = primary {
                 url
@@ -136,7 +154,7 @@ impl TorrentFile {
             } else {
                 return Err("Missing both 'announce' and 'announce-list' fields".to_string());
             };
-            
+
             (announce, trackers)
         };
 

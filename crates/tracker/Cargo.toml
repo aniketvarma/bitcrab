@@ -13,3 +13,4 @@ urlencoding = {workspace = true}
 reqwest = {workspace = true}
 rand = {workspace = true}
 tokio = {workspace = true}
+thiserror = {workspace = true}
