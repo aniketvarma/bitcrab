@@ -137,17 +137,13 @@ impl TorrentFile {
             // Collect all trackers from announce-list
             if let Some(announce_list_value) = dict.get("announce-list") {
                 if let Some(list) = announce_list_value.get_list() {
-                    for tier in list {
-                        if let Some(tier_list) = tier.get_list() {
-                            for tracker in tier_list {
-                                if let Some(tracker_bytes) = tracker.get_string() {
-                                    if let Ok(url) = String::from_utf8(tracker_bytes.to_vec()) {
-                                        trackers.push(url);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    trackers.extend(
+                        list.iter()
+                            .filter_map(|tier| tier.get_list())
+                            .flat_map(|tier_list| tier_list.iter())
+                            .filter_map(|tracker| tracker.get_string())
+                            .filter_map(|bytes| String::from_utf8(bytes.to_vec()).ok()),
+                    );
                 }
             }
 

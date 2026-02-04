@@ -2,6 +2,13 @@
 //!
 //! A simple BitTorrent client that downloads files from peers.
 //! Supports both HTTP and UDP trackers.
+//!
+//! ## Workflow
+//! 1. Load and parse `.torrent` file
+//! 2. Contact tracker(s) to get peer list
+//! 3. Connect to peers and download pieces
+//! 4. Verify pieces with SHA1 hash
+//! 5. Write completed file to disk
 
 use bitcrab_torrent::TorrentFile;
 use manager::DownloadManager;
@@ -9,117 +16,79 @@ use peer_protocol::PeerConnection;
 use std::env;
 use std::path::PathBuf;
 
-/// Main entry point for the BitCrab BitTorrent client.
+/// Load and parse a torrent file.
 ///
-/// # Usage
-/// ```bash
-/// bitcrab <torrent_file>
-/// ```
+/// Reads a `.torrent` file and extracts metadata including
+/// torrent name, file size, piece length, and piece hashes.
 ///
-/// # Workflow
-/// 1. Parse the .torrent file to extract metadata
-/// 2. Contact tracker(s) to get peer list
-/// 3. Connect to multiple peers concurrently
-/// 4. Download pieces in parallel from peers
-/// 5. Verify each piece with SHA1 hash
-/// 6. Write completed file to disk
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = env::args().collect();
-
-    if args.len() != 2 {
-        eprintln!("Usage: {} <torrent_file>", args[0]);
-        std::process::exit(1);
-    }
-
-    let torrent_path = PathBuf::from(&args[1]);
-
-    // Parse torrent file
-    println!("Parsing torrent file: {}", args[1]);
-    let torrent = TorrentFile::from_file(torrent_path)?;
+/// # Arguments
+/// * `path` - Path to the `.torrent` file
+///
+/// # Returns
+/// * `Ok(TorrentFile)` - Parsed torrent metadata
+/// * `Err(...)` - If file doesn't exist or is malformed
+fn load_torrent(path: PathBuf) -> Result<TorrentFile, Box<dyn std::error::Error>> {
+    println!("Parsing torrent file: {}", path.display());
+    let torrent = TorrentFile::from_file(path)?;
 
     println!("Torrent: {}", torrent.name);
     println!("File size: {} bytes", torrent.total_size());
     println!("Piece length: {} bytes", torrent.piece_length);
     println!("Number of pieces: {}", torrent.pieces.len());
 
-    // Get peers from tracker with fallback support
-    // Try each tracker in announce-list until one succeeds
+    Ok(torrent)
+}
+
+/// Get peer list from tracker with fallback support.
+///
+/// Contacts the tracker(s) to retrieve a list of peers.
+/// If announce-list is available, tries each tracker until one succeeds.
+///
+/// # Arguments
+/// * `torrent` - Torrent file with tracker URLs
+///
+/// # Returns
+/// * `Ok(peers)` - Vector of peer addresses
+/// * `Err(...)` - If all trackers fail or no peers available
+async fn get_peers_from_tracker(
+    torrent: &TorrentFile,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let peer_id = tracker::generate_peer_id();
+    println!("\nContacting trackers...");
 
-    let tracker_response = {
-        let mut last_error = String::new();
-        let mut found_peers = None;
-
-        // Build list of trackers to try (primary + fallbacks)
-        let trackers_to_try = if torrent.announce_list.is_empty() {
-            vec![torrent.announce.clone()]
-        } else {
-            torrent.announce_list.clone()
-        };
-
-        for tracker_url in &trackers_to_try {
-            println!("\nContacting tracker: {}", tracker_url);
-
-            let result = if tracker_url.starts_with("udp://") {
-                tracker::get_peers_udp(
-                    tracker_url,
-                    &torrent.info_hash,
-                    &peer_id,
-                    6881,
-                    torrent.total_size(),
-                )
-                .await
-            } else if tracker_url.starts_with("http://") || tracker_url.starts_with("https://") {
-                let torrent_clone = torrent.clone();
-                let peer_id_clone = peer_id.clone();
-                let tracker_url_clone = tracker_url.clone();
-
-                tokio::task::spawn_blocking(move || {
-                    // Temporarily update announce for this request
-                    let mut temp_torrent = torrent_clone;
-                    temp_torrent.announce = tracker_url_clone;
-                    tracker::get_peers(&temp_torrent, &peer_id_clone, 6881)
-                })
-                .await
-                .map_err(|e| tracker::TrackerError::TaskJoin(e.to_string()))?
-            } else {
-                Err(tracker::TrackerError::UnsupportedProtocol(
-                    tracker_url.clone(),
-                ))
-            };
-
-            match result {
-                Ok(response) if !response.peers().is_empty() => {
-                    println!("✓ Found {} peers", response.peers().len());
-                    found_peers = Some(response);
-                    break;
-                }
-                Ok(_) => {
-                    last_error = "No peers returned".to_string();
-                    println!("✗ No peers available");
-                }
-                Err(e) => {
-                    last_error = e.to_string();
-                    println!("✗ Error: {}", e);
-                }
-            }
-        }
-
-        found_peers.ok_or_else(|| {
-            tracker::TrackerError::TrackerFailure(format!(
-                "All trackers failed. Last error: {}",
-                last_error
-            ))
-        })?
-    };
+    let tracker_response = tracker::get_peers_with_fallback(torrent, &peer_id, 6881).await?;
 
     if tracker_response.peers().is_empty() {
-        eprintln!("No peers available for this torrent");
-        std::process::exit(1);
+        Err("No peers available for this torrent".into())
+    } else {
+        let peers: Vec<String> = tracker_response
+            .peers()
+            .iter()
+            .map(|p| format!("{}:{}", p.ip(), p.port()))
+            .collect();
+        println!("✓ Found {} peers", peers.len());
+        Ok(peers)
     }
+}
 
-    // Convert peer_id string to [u8; 20] safely
+/// Download and save the torrent to disk.
+///
+/// Connects to peers, downloads pieces in parallel, verifies them,
+/// and writes the completed file to disk.
+///
+/// # Arguments
+/// * `torrent` - Torrent metadata (info hash, piece hashes, etc.)
+/// * `peer_addresses` - List of peer addresses to connect to
+///
+/// # Returns
+/// * `Ok(())` - If download completes successfully
+/// * `Err(...)` - If download fails or file write fails
+async fn download_and_save(
+    torrent: &TorrentFile,
+    peer_addresses: Vec<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Convert peer_id to bytes (required by peer protocol)
+    let peer_id = tracker::generate_peer_id();
     let peer_id_bytes: [u8; 20] = {
         let bytes = peer_id.as_bytes();
         let mut arr = [0u8; 20];
@@ -136,18 +105,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         torrent.pieces.clone(),
     );
 
-    // Start manager and track completion
+    // Start manager background task
     let manager_handle = tokio::spawn(async move {
         manager.run().await;
         manager
     });
 
-    // Connect to peers and start downloading
-    println!("\nStarting download...\n");
+    // Connect to all peers and start downloading
+    println!(
+        "\nStarting download from {} peers...\n",
+        peer_addresses.len()
+    );
     let mut tasks = vec![];
 
-    for peer in tracker_response.peers() {
-        let peer_addr = format!("{}:{}", peer.ip(), peer.port());
+    for peer_addr in peer_addresses {
         let manager_tx_clone = manager_tx.clone();
         let info_hash = torrent.info_hash;
         let peer_id_clone = peer_id_bytes;
@@ -171,15 +142,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tasks.push(task);
     }
 
-    // Wait for all peers to finish
+    // Wait for all peer connections to complete
     for task in tasks {
         let _ = task.await;
     }
 
-    // Drop manager_tx to signal completion
+    // Signal manager that downloads are done
     drop(manager_tx);
 
-    // Wait for manager and write file
+    // Write completed file to disk
     if let Ok(manager) = manager_handle.await {
         if manager.is_complete() {
             let output_path = std::path::Path::new(&torrent.name);
@@ -187,10 +158,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(_) => println!("\n✅ Download complete! File saved: {}", torrent.name),
                 Err(e) => eprintln!("\n❌ Failed to write file: {}", e),
             }
+            Ok(())
         } else {
             eprintln!("\n⚠️  Download incomplete");
+            Err("Download did not complete all pieces".into())
         }
+    } else {
+        Err("Manager task panicked".into())
     }
+}
+
+/// Main entry point for the BitCrab BitTorrent client.
+///
+/// # Usage
+/// ```bash
+/// bitcrab <torrent_file>
+/// ```
+///
+/// Orchestrates the entire download workflow:
+/// 1. Load torrent metadata
+/// 2. Get peers from tracker(s)
+/// 3. Download and verify all pieces
+/// 4. Write file to disk
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = env::args().collect();
+
+    if args.len() != 2 {
+        eprintln!("Usage: {} <torrent_file>", args[0]);
+        std::process::exit(1);
+    }
+
+    let torrent_path = PathBuf::from(&args[1]);
+
+    // Step 1: Load torrent
+    let torrent = load_torrent(torrent_path)?;
+
+    // Step 2: Get peers from tracker(s)
+    let peers = get_peers_from_tracker(&torrent).await?;
+
+    // Step 3: Download and save
+    download_and_save(&torrent, peers).await?;
 
     Ok(())
 }
