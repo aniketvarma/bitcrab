@@ -91,16 +91,33 @@ impl DownloadManager {
     }
 
     pub async fn run(&mut self) {
-        while let Some(msg) = self.rx.recv().await {
-            match msg {
-                PeerToManagerMsg::RequestJob { bitfield, reply_channel } => {
-                    let job = self.assign_piece(&bitfield);
-                    let _ = reply_channel.send(job);
+        let mut requeue_interval = tokio::time::interval(std::time::Duration::from_secs(10));
+        
+        loop {
+            tokio::select! {
+                Some(msg) = self.rx.recv() => {
+                    match msg {
+                        PeerToManagerMsg::RequestJob { bitfield, reply_channel } => {
+                            let job = self.assign_piece(&bitfield);
+                            let _ = reply_channel.send(job);
+                        }
+                        
+                        PeerToManagerMsg::SubmitPiece { piece_index, data, reply_channel } => {
+                            let is_valid = self.verify_and_save_piece(piece_index, data);
+                            let _ = reply_channel.send(is_valid);
+                            
+                            // Check if complete
+                            if self.is_complete() {
+                                println!("\n✓ All pieces downloaded!");
+                                return;
+                            }
+                        }
+                    }
                 }
                 
-                PeerToManagerMsg::SubmitPiece { piece_index, data, reply_channel } => {
-                    let is_valid = self.verify_and_save_piece(piece_index, data);
-                    let _ = reply_channel.send(is_valid);
+                _ = requeue_interval.tick() => {
+                    // Requeue stale pieces every 10 seconds
+                    self.requeue_stale_pieces(30);
                 }
             }
         }
