@@ -166,7 +166,10 @@ fn test_parse_tracker_response_invalid_peers_length() {
     let result = parse_tracker_response(&bencode);
 
     assert!(result.is_err());
-    assert!(matches!(result.unwrap_err(), TrackerError::InvalidPeerData(_)));
+    assert!(matches!(
+        result.unwrap_err(),
+        TrackerError::InvalidPeerData(_)
+    ));
 }
 
 #[test]
@@ -177,7 +180,10 @@ fn test_parse_tracker_response_missing_peers() {
     let result = parse_tracker_response(&bencode);
 
     assert!(result.is_err());
-    assert!(matches!(result.unwrap_err(), TrackerError::ParseResponse(_)));
+    assert!(matches!(
+        result.unwrap_err(),
+        TrackerError::ParseResponse(_)
+    ));
 }
 
 // ============================================================================

@@ -42,7 +42,7 @@ pub enum PeerError {
 mod tests;
 
 /// BitTorrent protocol handshake message.
-/// 
+///
 /// The handshake is the first message sent when connecting to a peer.
 /// Format: <pstrlen><pstr><reserved><info_hash><peer_id>
 /// Total: 68 bytes (1 + 19 + 8 + 20 + 20)
@@ -78,12 +78,16 @@ impl Handshake {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PeerError> {
         if bytes.len() != 68 {
-            return Err(PeerError::InvalidHandshake("Invalid handshake length".into()));
+            return Err(PeerError::InvalidHandshake(
+                "Invalid handshake length".into(),
+            ));
         }
 
         let pstrlen = bytes[0];
         if pstrlen != 19 {
-            return Err(PeerError::InvalidHandshake("Invalid protocol string length".into()));
+            return Err(PeerError::InvalidHandshake(
+                "Invalid protocol string length".into(),
+            ));
         }
 
         let mut pstr = [0u8; 19];
@@ -109,18 +113,18 @@ impl Handshake {
 }
 
 /// Performs BitTorrent handshake with a peer.
-/// 
+///
 /// # Handshake Process
 /// 1. Connect to peer via TCP
 /// 2. Send our handshake (68 bytes)
 /// 3. Receive peer's handshake (68 bytes)
 /// 4. Verify info_hash matches
-/// 
+///
 /// # Arguments
 /// * `peer_addr` - Peer's IP:port
 /// * `info_hash` - Torrent identifier (must match)
 /// * `peer_id` - Our 20-byte client ID
-/// 
+///
 /// # Returns
 /// Tuple of (TcpStream, peer's Handshake) on success
 pub async fn perform_handshake(
@@ -164,13 +168,13 @@ pub struct Piece {
 }
 
 /// BitTorrent peer wire protocol messages (BEP 3).
-/// 
+///
 /// # Message Format
 /// Each message: <length><id><payload>
 /// - length: 4 bytes (u32 big-endian, includes id + payload)
 /// - id: 1 byte (message type 0-8)
 /// - payload: variable
-/// 
+///
 /// # Message Types
 /// - Choke/Unchoke: Flow control (prevents download)
 /// - Interested/NotInterested: Download intent
@@ -193,7 +197,7 @@ pub enum PeerMessage {
 }
 
 /// Tracks state of connection with a peer.
-/// 
+///
 /// Maintains both our state and the peer's state according
 /// to the BitTorrent protocol.
 pub struct PeerState {
@@ -214,7 +218,7 @@ impl PeerState {
     /// `num_pieces` is the total number of pieces in the torrent.
     pub fn new(num_pieces: usize) -> Self {
         // The bitfield vector must be large enough to hold all piece flags.
-        let bitfield_len = (num_pieces + 7) / 8;
+        let bitfield_len = num_pieces.div_ceil(8);
         Self {
             am_choking: true,
             am_interested: false,
@@ -228,7 +232,7 @@ impl PeerState {
 }
 
 /// Tokio codec for encoding/decoding BitTorrent peer messages.
-/// 
+///
 /// Handles framing of variable-length messages over TCP stream.
 pub struct PeerCodec;
 
@@ -430,7 +434,10 @@ impl PeerConnection {
         self.socket.send(msg).await
     }
 
-    pub async fn run(&mut self, manager_tx: mpsc::Sender<PeerToManagerMsg>) -> Result<(), PeerError> {
+    pub async fn run(
+        &mut self,
+        manager_tx: mpsc::Sender<PeerToManagerMsg>,
+    ) -> Result<(), PeerError> {
         // Wait for bitfield
         loop {
             match self.next().await {
@@ -474,8 +481,7 @@ impl PeerConnection {
                 .await
                 .map_err(|_| PeerError::ConnectionClosed)?;
 
-            let job: Option<PieceJob> = reply_rx.await
-                .map_err(|_| PeerError::ConnectionClosed)?;
+            let job: Option<PieceJob> = reply_rx.await.map_err(|_| PeerError::ConnectionClosed)?;
 
             // If no job available, wait and try again
             let job = match job {

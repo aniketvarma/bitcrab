@@ -11,11 +11,17 @@
 //!
 //! ## Main Functions
 //!
+//! **High-level (recommended):**
+//! - [`get_peers_with_fallback`] - Get peers from tracker list with automatic fallback
+//!
+//! **Protocol-specific:**
+//! - [`try_http_tracker`] - Contact HTTP/HTTPS tracker
+//! - [`try_udp_tracker`] - Contact UDP tracker (async)
+//! - [`get_peers`] - Simple HTTP tracker request (blocking, no fallback)
+//!
+//! **Utilities:**
 //! - [`generate_peer_id`] - Creates a unique 20-byte peer identifier
 //! - [`build_tracker_url`] - Constructs the announce URL with required parameters
-//! - [`make_http_request`] - Sends HTTP GET request to the tracker
-//! - [`parse_tracker_response`] - Parses the bencode-encoded tracker response
-//! - [`get_peers`] - High-level function that combines all steps to get peer list
 
 use bitcrab_bencode::{parse_bencode, BencodeValue};
 use bitcrab_torrent::TorrentFile;
@@ -273,9 +279,9 @@ pub fn make_http_request(url: &str) -> Result<Vec<u8>, TrackerError> {
 /// - Bytes 4-5: Port number (big-endian)
 pub fn parse_tracker_response(bencode: &BencodeValue) -> Result<TrackerResponse, TrackerError> {
     // Tracker response must be a dictionary
-    let dict = bencode
-        .get_dict()
-        .ok_or_else(|| TrackerError::ParseResponse("Tracker response must be a dictionary".into()))?;
+    let dict = bencode.get_dict().ok_or_else(|| {
+        TrackerError::ParseResponse("Tracker response must be a dictionary".into())
+    })?;
 
     // Check for failure response first
     // Trackers return "failure reason" key when request is rejected
@@ -302,7 +308,9 @@ pub fn parse_tracker_response(bencode: &BencodeValue) -> Result<TrackerResponse,
 
     // Validate peer list length (must be multiple of 6)
     if peers_bytes.len() % 6 != 0 {
-        return Err(TrackerError::InvalidPeerData("Invalid peers binary string length".into()));
+        return Err(TrackerError::InvalidPeerData(
+            "Invalid peers binary string length".into(),
+        ));
     }
 
     // Parse each 6-byte chunk into a Peer struct
@@ -320,83 +328,186 @@ pub fn parse_tracker_response(bencode: &BencodeValue) -> Result<TrackerResponse,
     Ok(TrackerResponse { interval, peers })
 }
 
-/// High-level function to contact a tracker and retrieve the peer list.
-///
-/// This is the main entry point for tracker communication. It combines all
-/// the lower-level functions to perform a complete tracker announce:
-///
-/// 1. Build the announce URL with all required parameters
-/// 2. Send HTTP request to the tracker
-/// 3. Parse the bencode response
-/// 4. Extract peer list and interval
+/// Try to get peers from an HTTP/HTTPS tracker.
 ///
 /// # Arguments
-///
-/// * `torrent_metadata` - Parsed torrent file with announce URL and info hash
-/// * `peer_id` - This client's unique identifier (from `generate_peer_id`)
-/// * `port` - Port number this client is listening on
+/// * `tracker_url` - Full tracker URL (http:// or https://)
+/// * `torrent_metadata` - Torrent file for info hash and size
+/// * `peer_id` - Client's unique identifier
+/// * `port` - Client listening port
 ///
 /// # Returns
+/// * `Ok(TrackerResponse)` - Peer list and interval
+/// * `Err(TrackerError)` - If request or parsing fails
+pub fn try_http_tracker(
+    tracker_url: &str,
+    torrent_metadata: &TorrentFile,
+    peer_id: &str,
+    port: u16,
+) -> Result<TrackerResponse, TrackerError> {
+    // Create temp torrent with this tracker URL
+    let mut temp_torrent = torrent_metadata.clone();
+    temp_torrent.announce = tracker_url.to_string();
+
+    // Build announce URL
+    let url = build_tracker_url(&temp_torrent, peer_id, port, temp_torrent.total_size())?;
+
+    // Make request and parse response
+    let response_bytes = make_http_request(&url)?;
+    let parsed_bencode = parse_bencode(&response_bytes).map_err(TrackerError::ParseResponse)?;
+    parse_tracker_response(&parsed_bencode)
+}
+
+/// Try to get peers from a UDP tracker (async).
 ///
-/// * `Ok(TrackerResponse)` - Contains peer list and re-announce interval
-/// * `Err(TrackerError)` - Error if any step fails
+/// # Arguments
+/// * `tracker_url` - Full tracker URL (udp://)
+/// * `info_hash` - 20-byte torrent identifier
+/// * `peer_id` - Client's unique identifier
+/// * `port` - Client listening port
+/// * `left` - Bytes remaining to download
 ///
-/// # Example
+/// # Returns
+/// * `Ok(TrackerResponse)` - Peer list and interval
+/// * `Err(TrackerError)` - If connection or parsing fails
+pub async fn try_udp_tracker(
+    tracker_url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &str,
+    port: u16,
+    left: i64,
+) -> Result<TrackerResponse, TrackerError> {
+    get_peers_udp(tracker_url, info_hash, peer_id, port, left).await
+}
+
+/// Get peers from tracker list with automatic fallback.
 ///
-/// ```ignore
-/// let torrent = TorrentFile::from_file("example.torrent")?;
-/// let peer_id = generate_peer_id();
-/// let response = get_peers(&torrent, &peer_id, 6881)?;
-/// println!("Found {} peers", response.peers.len());
-/// ```
+/// Tries each tracker in order until one succeeds with peers.
+/// Supports HTTP, HTTPS, and UDP protocols.
+///
+/// # Arguments
+/// * `torrent_metadata` - Torrent file with tracker URLs
+/// * `peer_id` - Client's unique identifier
+/// * `port` - Client listening port
+///
+/// # Returns
+/// * `Ok(TrackerResponse)` - First successful response with peers
+/// * `Err(TrackerError)` - If all trackers fail
+pub async fn get_peers_with_fallback(
+    torrent_metadata: &TorrentFile,
+    peer_id: &str,
+    port: u16,
+) -> Result<TrackerResponse, TrackerError> {
+    // Build tracker list: use announce_list if available, else primary announce
+    let trackers: Vec<String> = if torrent_metadata.announce_list.is_empty() {
+        vec![torrent_metadata.announce.clone()]
+    } else {
+        torrent_metadata.announce_list.clone()
+    };
+
+    let mut last_error = String::from("No trackers available");
+
+    for tracker_url in &trackers {
+        println!("Trying tracker: {}", tracker_url);
+
+        let result = try_single_tracker(tracker_url, torrent_metadata, peer_id, port).await;
+
+        match result {
+            Ok(response) if !response.peers().is_empty() => {
+                println!("✓ Found {} peers", response.peers().len());
+                return Ok(response);
+            }
+            Ok(_) => {
+                last_error = "No peers returned".to_string();
+                println!("✗ No peers available");
+            }
+            Err(e) => {
+                last_error = e.to_string();
+                println!("✗ Error: {}", e);
+            }
+        }
+    }
+
+    Err(TrackerError::TrackerFailure(format!(
+        "All trackers failed. Last error: {}",
+        last_error
+    )))
+}
+
+/// Try a single tracker URL (dispatches to HTTP or UDP).
+async fn try_single_tracker(
+    tracker_url: &str,
+    torrent_metadata: &TorrentFile,
+    peer_id: &str,
+    port: u16,
+) -> Result<TrackerResponse, TrackerError> {
+    if tracker_url.starts_with("udp://") {
+        try_udp_tracker(
+            tracker_url,
+            &torrent_metadata.info_hash,
+            peer_id,
+            port,
+            torrent_metadata.total_size(),
+        )
+        .await
+    } else if tracker_url.starts_with("http://") || tracker_url.starts_with("https://") {
+        // HTTP is blocking, so spawn in blocking thread
+        let torrent_clone = torrent_metadata.clone();
+        let peer_id_clone = peer_id.to_string();
+        let url_clone = tracker_url.to_string();
+
+        tokio::task::spawn_blocking(move || {
+            try_http_tracker(&url_clone, &torrent_clone, &peer_id_clone, port)
+        })
+        .await
+        .map_err(|e| TrackerError::TaskJoin(e.to_string()))?
+    } else {
+        Err(TrackerError::UnsupportedProtocol(tracker_url.to_string()))
+    }
+}
+
+/// Simple HTTP tracker request (blocking, no fallback).
+///
+/// Use `get_peers_with_fallback` for automatic retry logic.
+///
+/// # Arguments
+/// * `torrent_metadata` - Torrent file with announce URL
+/// * `peer_id` - Client's unique identifier
+/// * `port` - Client listening port
+///
+/// # Returns
+/// * `Ok(TrackerResponse)` - Peer list and interval
+/// * `Err(TrackerError)` - If request fails
 pub fn get_peers(
     torrent_metadata: &TorrentFile,
     peer_id: &str,
     port: u16,
 ) -> Result<TrackerResponse, TrackerError> {
-    // Step 1: Build the tracker announce URL
-    let tracker_url = build_tracker_url(
-        torrent_metadata,
-        peer_id,
-        port,
-        torrent_metadata.total_size(),
-    )?;
-
-    // Step 2: Send HTTP request to tracker
-    let response_bytes = make_http_request(&tracker_url)?;
-
-    // Step 3: Parse bencode response
-    let parsed_bencode = parse_bencode(&response_bytes)
-        .map_err(|e| TrackerError::ParseResponse(e))?;
-
-    // Step 4: Extract tracker response data
-    let parsed_tracker_response = parse_tracker_response(&parsed_bencode)?;
-
-    Ok(parsed_tracker_response)
+    try_http_tracker(&torrent_metadata.announce, torrent_metadata, peer_id, port)
 }
 
 /// Contact UDP tracker for peer list (BEP 15).
-/// 
+///
 /// # UDP Tracker Protocol
 /// 1. Send connect request with magic constant
 /// 2. Receive connection_id
 /// 3. Send announce with connection_id
 /// 4. Receive peer list
-/// 
+///
 /// # Security
 /// - Validates transaction IDs to prevent spoofing
 /// - Uses recv_from to verify source address
 /// - Checks response lengths before parsing
-/// 
+///
 /// # Arguments
 /// * `tracker_url` - udp://tracker:port/announce
 /// * `info_hash` - 20-byte torrent identifier
 /// * `peer_id` - 20-byte client identifier
 /// * `port` - Client listening port
 /// * `left` - Bytes remaining to download
-/// 
+///
 /// # Returns
-/// 
+///
 /// * `Ok(TrackerResponse)` - Contains peer list and re-announce interval
 /// * `Err(TrackerError)` - Error if connection, validation, or parsing fails
 pub async fn get_peers_udp(
@@ -446,12 +557,12 @@ pub async fn get_peers_udp(
 }
 
 /// Step 1 of UDP tracker protocol: Send connect request.
-/// 
+///
 /// # Request Format (16 bytes)
 /// - 0-7: Protocol ID (magic constant 0x41727101980)
 /// - 8-11: Action (0 for connect)
 /// - 12-15: Transaction ID (random, for validation)
-/// 
+///
 /// # Response Format (16 bytes)
 /// - 0-3: Action (0)
 /// - 4-7: Transaction ID (must match request)
@@ -513,30 +624,88 @@ async fn send_connect_request(socket: &UdpSocket, tracker_addr: &str) -> Result<
     }
 }
 
+/// UDP announce request packet (98 bytes, network byte order).
+#[repr(C)]
+struct AnnounceRequest {
+    connection_id: [u8; 8],  // 0-7: Connection ID
+    action: [u8; 4],         // 8-11: Action (1 for announce)
+    transaction_id: [u8; 4], // 12-15: Transaction ID
+    info_hash: [u8; 20],     // 16-35: Info hash
+    peer_id: [u8; 20],       // 36-55: Peer ID
+    downloaded: [u8; 8],     // 56-63: Downloaded bytes
+    left: [u8; 8],           // 64-71: Bytes left to download
+    uploaded: [u8; 8],       // 72-79: Uploaded bytes
+    event: [u8; 4],          // 80-83: Event (2=started)
+    ip_address: [u8; 4],     // 84-87: IP (0=default)
+    key: [u8; 4],            // 88-91: Random key
+    num_want: [u8; 4],       // 92-95: Peers wanted (-1=default)
+    port: [u8; 2],           // 96-97: Port number
+}
+
+impl AnnounceRequest {
+    /// Build announce request packet with all fields in network byte order.
+    fn new(
+        connection_id: u64,
+        info_hash: &[u8; 20],
+        peer_id: &[u8; 20],
+        port: u16,
+        uploaded: u64,
+        downloaded: u64,
+        left: u64,
+    ) -> (Self, u32) {
+        let transaction_id = rand::random::<u32>();
+
+        (
+            Self {
+                connection_id: connection_id.to_be_bytes(),
+                action: 1u32.to_be_bytes(),
+                transaction_id: transaction_id.to_be_bytes(),
+                info_hash: *info_hash,
+                peer_id: *peer_id,
+                downloaded: downloaded.to_be_bytes(),
+                left: left.to_be_bytes(),
+                uploaded: uploaded.to_be_bytes(),
+                event: 2u32.to_be_bytes(), // 2 = started
+                ip_address: 0u32.to_be_bytes(),
+                key: rand::random::<u32>().to_be_bytes(),
+                num_want: (-1i32).to_be_bytes(),
+                port: port.to_be_bytes(),
+            },
+            transaction_id,
+        )
+    }
+
+    /// Convert to byte slice for sending.
+    fn as_bytes(&self) -> &[u8] {
+        unsafe {
+            std::slice::from_raw_parts(
+                self as *const Self as *const u8,
+                std::mem::size_of::<Self>(),
+            )
+        }
+    }
+}
+
 /// Step 2 of UDP tracker protocol: Send announce request.
-/// 
-/// # Request Format (98 bytes)
-/// - 0-7: Connection ID (from connect response)
-/// - 8-11: Action (1 for announce)
-/// - 12-15: Transaction ID (random, for validation)
-/// - 16-35: Info hash (20 bytes)
-/// - 36-55: Peer ID (20 bytes)
-/// - 56-63: Downloaded (8 bytes)
-/// - 64-71: Left (8 bytes)
-/// - 72-79: Uploaded (8 bytes)
-/// - 80-83: Event (0=none, 1=completed, 2=started, 3=stopped)
-/// - 84-87: IP address (0 for default)
-/// - 88-91: Key (random)
-/// - 92-95: Num want (-1 for default)
-/// - 96-97: Port (2 bytes)
-/// 
-/// # Response Format (20+ bytes)
-/// - 0-3: Action (1 for announce, 3 for error)
-/// - 4-7: Transaction ID (must match request)
-/// - 8-11: Interval (seconds until re-announce)
-/// - 12-15: Leechers count
-/// - 16-19: Seeders count
-/// - 20+: Peer list (6 bytes per peer: 4 IP + 2 port)
+///
+/// Uses type-safe struct to construct the 98-byte announce packet.
+/// Eliminates manual byte copying and hardcoded offsets.
+///
+/// # Arguments
+/// * `socket` - UDP socket for communication
+/// * `tracker_addr` - Tracker address
+/// * `connection_id` - From connect response
+/// * `info_hash` - Torrent identifier
+/// * `peer_id` - Client identifier
+/// * `port` - Client listening port
+/// * `uploaded` - Bytes uploaded
+/// * `downloaded` - Bytes downloaded
+/// * `left` - Bytes remaining
+///
+/// # Returns
+/// * `Ok(peers)` - List of peers from tracker
+/// * `Err(...)` - If request fails or response invalid
+#[allow(clippy::too_many_arguments)]
 async fn send_announce_request(
     socket: &UdpSocket,
     tracker_addr: &str,
@@ -548,37 +717,19 @@ async fn send_announce_request(
     downloaded: u64,
     left: u64,
 ) -> Result<Vec<Peer>, TrackerError> {
-    let mut buf = vec![0u8; 98];
+    // Build request packet
+    let (request, transaction_id) = AnnounceRequest::new(
+        connection_id,
+        info_hash,
+        peer_id,
+        port,
+        uploaded,
+        downloaded,
+        left,
+    );
 
-    // Connection ID
-    buf[0..8].copy_from_slice(&connection_id.to_be_bytes());
-    // Action: 1 (announce)
-    buf[8..12].copy_from_slice(&1u32.to_be_bytes());
-    // Transaction ID
-    let transaction_id = rand::random::<u32>();
-    buf[12..16].copy_from_slice(&transaction_id.to_be_bytes());
-    // Info hash
-    buf[16..36].copy_from_slice(info_hash);
-    // Peer ID
-    buf[36..56].copy_from_slice(peer_id);
-    // Downloaded
-    buf[56..64].copy_from_slice(&downloaded.to_be_bytes());
-    // Left
-    buf[64..72].copy_from_slice(&left.to_be_bytes());
-    // Uploaded
-    buf[72..80].copy_from_slice(&uploaded.to_be_bytes());
-    // Event: 2 (started)
-    buf[80..84].copy_from_slice(&2u32.to_be_bytes());
-    // IP: 0 (default)
-    buf[84..88].copy_from_slice(&0u32.to_be_bytes());
-    // Key: random
-    buf[88..92].copy_from_slice(&rand::random::<u32>().to_be_bytes());
-    // Num want: -1 (default)
-    buf[92..96].copy_from_slice(&(-1i32).to_be_bytes());
-    // Port
-    buf[96..98].copy_from_slice(&port.to_be_bytes());
-
-    socket.send_to(&buf, tracker_addr).await?;
+    // Send announce request
+    socket.send_to(request.as_bytes(), tracker_addr).await?;
 
     // Receive response with timeout
     let mut response = vec![0u8; 2048];
@@ -640,7 +791,9 @@ async fn send_announce_request(
     }
 
     if peers.is_empty() {
-        return Err(TrackerError::InvalidPeerData("No peers returned from tracker".into()));
+        return Err(TrackerError::InvalidPeerData(
+            "No peers returned from tracker".into(),
+        ));
     }
 
     Ok(peers)
