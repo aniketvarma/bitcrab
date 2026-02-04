@@ -3,6 +3,9 @@ use tokio::sync::{mpsc, oneshot};
 
 pub const BLOCK_SIZE: u32 = 16 * 1024; // 16 KB
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone)]
 pub struct Bitfield(pub Vec<u8>);
 

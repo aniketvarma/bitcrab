@@ -222,6 +222,7 @@ fn test_peer_debug() {
 fn create_mock_torrent(announce_url: &str) -> TorrentFile {
     TorrentFile {
         announce: announce_url.to_string(),
+        announce_list: vec![],
         name: "test_file.txt".to_string(),
         piece_length: 16384,
         pieces: vec![[0u8; 20]], // One piece with zeros
