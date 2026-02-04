@@ -8,6 +8,25 @@
 use bitcrab_bencode::*;
 use sha1::{Digest, Sha1};
 use std::{collections::HashMap, path::PathBuf};
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum TorrentError {
+    #[error("Failed to read torrent file: {0}")]
+    FileRead(#[from] std::io::Error),
+    
+    #[error("Failed to parse bencode: {0}")]
+    BencodeParse(String),
+    
+    #[error("Invalid torrent structure: {0}")]
+    InvalidStructure(String),
+    
+    #[error("Invalid UTF-8 encoding: {0}")]
+    InvalidEncoding(#[from] std::string::FromUtf8Error),
+    
+    #[error("Missing required field: {0}")]
+    MissingField(String),
+}
 
 /// Represents a parsed `.torrent` file.
 ///
