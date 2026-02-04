@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use crate::{Handshake, PeerMessage, Request, Piece};
+    use crate::{Handshake, PeerMessage, Piece, Request};
 
     #[test]
     fn test_handshake_creation() {
@@ -60,7 +60,9 @@ mod tests {
         let result = Handshake::from_bytes(&bytes);
 
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Invalid protocol string length"));
+        assert!(result
+            .unwrap_err()
+            .contains("Invalid protocol string length"));
     }
 
     #[test]
@@ -100,21 +102,21 @@ mod tests {
         let _not_interested = PeerMessage::NotInterested;
         let _have = PeerMessage::Have(42);
         let _bitfield = PeerMessage::Bitfield(vec![0xFF]);
-        
+
         let request = Request {
             index: 0,
             begin: 0,
             length: 16384,
         };
         let _request_msg = PeerMessage::Request(request.clone());
-        
+
         let piece = Piece {
             index: 0,
             begin: 0,
             block: vec![1, 2, 3],
         };
         let _piece_msg = PeerMessage::Piece(piece);
-        
+
         let _cancel = PeerMessage::Cancel(request);
     }
 }

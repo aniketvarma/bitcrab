@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use crate::{Bitfield, PieceJob, DownloadManager};
+    use crate::{Bitfield, DownloadManager, PieceJob};
 
     #[test]
     fn test_bitfield_has_piece() {
@@ -66,7 +66,7 @@ mod tests {
         let (mut manager, _tx) = DownloadManager::new(1, 16384, 16384, pieces);
 
         assert!(!manager.is_complete());
-        
+
         // Simulate completion
         manager.completed = 1;
         assert!(manager.is_complete());
@@ -79,9 +79,9 @@ mod tests {
 
         let temp_path = std::path::Path::new("test_empty.tmp");
         let result = manager.write_to_file(temp_path);
-        
+
         assert!(result.is_ok());
-        
+
         // Cleanup
         let _ = std::fs::remove_file(temp_path);
     }

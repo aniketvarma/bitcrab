@@ -1,12 +1,12 @@
 use std::collections::HashMap;
-use tokio::sync::{mpsc, oneshot};
 use thiserror::Error;
+use tokio::sync::{mpsc, oneshot};
 
 #[derive(Error, Debug)]
 pub enum ManagerError {
     #[error("Failed to create file: {0}")]
     FileCreate(#[from] std::io::Error),
-    
+
     #[error("Missing piece {0}")]
     MissingPiece(u32),
 }
@@ -84,7 +84,7 @@ impl DownloadManager {
     ) -> (Self, mpsc::Sender<PeerToManagerMsg>) {
         let pending_pieces: Vec<u32> = (0..total_pieces).collect();
         let (tx, rx) = mpsc::channel(100);
-        
+
         let manager = DownloadManager {
             pending_pieces,
             in_progress: HashMap::new(),
@@ -96,13 +96,13 @@ impl DownloadManager {
             rx,
             pieces: HashMap::new(),
         };
-        
+
         (manager, tx)
     }
 
     pub async fn run(&mut self) {
         let mut requeue_interval = tokio::time::interval(std::time::Duration::from_secs(10));
-        
+
         loop {
             tokio::select! {
                 Some(msg) = self.rx.recv() => {
@@ -111,11 +111,11 @@ impl DownloadManager {
                             let job = self.assign_piece(&bitfield);
                             let _ = reply_channel.send(job);
                         }
-                        
+
                         PeerToManagerMsg::SubmitPiece { piece_index, data, reply_channel } => {
                             let is_valid = self.verify_and_save_piece(piece_index, data);
                             let _ = reply_channel.send(is_valid);
-                            
+
                             // Check if complete - but keep running for cleanup
                             if self.is_complete() {
                                 println!("\n✓ All pieces downloaded!");
@@ -123,14 +123,14 @@ impl DownloadManager {
                         }
                     }
                 }
-                
+
                 _ = requeue_interval.tick() => {
                     // Requeue stale pieces every 10 seconds
                     if !self.is_complete() {
                         self.requeue_stale_pieces(30);
                     }
                 }
-                
+
                 else => {
                     // All channels closed, exit
                     break;
@@ -138,19 +138,21 @@ impl DownloadManager {
             }
         }
     }
-    
+
     /// Find a piece the peer can download
     fn assign_piece(&mut self, bitfield: &Bitfield) -> Option<PieceJob> {
         // Find first pending piece that peer has
-        let piece_index = self.pending_pieces
+        let piece_index = self
+            .pending_pieces
             .iter()
             .find(|&&idx| bitfield.has_piece(idx as usize))
             .copied()?;
-        
+
         // Remove from pending and mark as in-progress with timestamp
         self.pending_pieces.retain(|&x| x != piece_index);
-        self.in_progress.insert(piece_index, std::time::Instant::now());
-        
+        self.in_progress
+            .insert(piece_index, std::time::Instant::now());
+
         // Calculate piece length (last piece might be smaller)
         let piece_length = if piece_index == self.total_pieces - 1 {
             // Last piece: total_size - (all previous pieces)
@@ -159,54 +161,57 @@ impl DownloadManager {
         } else {
             self.piece_length
         };
-        
+
         Some(PieceJob {
             piece_index,
             piece_length,
         })
     }
-    
+
     /// Verify piece hash and save it
     fn verify_and_save_piece(&mut self, piece_index: u32, data: Vec<u8>) -> bool {
         // Calculate hash of downloaded data
-        use sha1::{Sha1, Digest};
+        use sha1::{Digest, Sha1};
         let mut hasher = Sha1::new();
         hasher.update(&data);
         let hash: [u8; 20] = hasher.finalize().into();
-        
+
         // Compare with expected hash
         let expected_hash = &self.piece_hashes[piece_index as usize];
-        
+
         if &hash == expected_hash {
             // Hash matches - piece is valid
             self.in_progress.remove(&piece_index);
             self.completed += 1;
-            
+
             // Save piece data
             self.pieces.insert(piece_index, data);
-            
-            println!("Piece {} verified! ({}/{})", piece_index, self.completed, self.total_pieces);
-            
+
+            println!(
+                "Piece {} verified! ({}/{})",
+                piece_index, self.completed, self.total_pieces
+            );
+
             true
         } else {
             // Hash mismatch - put piece back in queue
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);
-            
+
             eprintln!("Piece {} failed verification", piece_index);
-            
+
             false
         }
     }
-    
+
     /// Write all downloaded pieces to file
     pub fn write_to_file(&self, file_path: &std::path::Path) -> Result<(), String> {
         use std::fs::File;
         use std::io::Write;
-        
-        let mut file = File::create(file_path)
-            .map_err(|e| format!("Failed to create file: {}", e))?;
-        
+
+        let mut file =
+            File::create(file_path).map_err(|e| format!("Failed to create file: {}", e))?;
+
         // Write pieces in order
         for i in 0..self.total_pieces {
             if let Some(piece_data) = self.pieces.get(&i) {
@@ -216,29 +221,30 @@ impl DownloadManager {
                 return Err(format!("Missing piece {}", i));
             }
         }
-        
+
         file.flush()
             .map_err(|e| format!("Failed to flush file: {}", e))?;
-        
+
         Ok(())
     }
-    
+
     /// Check if download is complete
     pub fn is_complete(&self) -> bool {
         self.completed == self.total_pieces
     }
-    
+
     /// Requeue pieces that have been in progress too long (timeout)
     pub fn requeue_stale_pieces(&mut self, timeout_secs: u64) {
         let now = std::time::Instant::now();
         let timeout = std::time::Duration::from_secs(timeout_secs);
-        
-        let stale: Vec<u32> = self.in_progress
+
+        let stale: Vec<u32> = self
+            .in_progress
             .iter()
             .filter(|(_, &start_time)| now.duration_since(start_time) > timeout)
             .map(|(&idx, _)| idx)
             .collect();
-        
+
         for piece_index in stale {
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);

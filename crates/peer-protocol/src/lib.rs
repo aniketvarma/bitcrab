@@ -1,33 +1,33 @@
-use manager::{Bitfield, PeerToManagerMsg, PieceJob};
 use bytes::{Buf, BufMut, BytesMut};
 use futures::{SinkExt, StreamExt};
+use manager::{Bitfield, PeerToManagerMsg, PieceJob};
 use std::io;
-use tokio::sync::mpsc;
+use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tokio_util::codec::{Decoder, Encoder, Framed};
-use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum PeerError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
-    
+
     #[error("Invalid handshake: {0}")]
     InvalidHandshake(String),
-    
+
     #[error("Info hash mismatch")]
     InfoHashMismatch,
-    
+
     #[error("Connection closed")]
     ConnectionClosed,
-    
+
     #[error("Peer choked us")]
     PeerChoked,
-    
+
     #[error("Invalid message format")]
     InvalidMessage,
-    
+
     #[error("Timeout waiting for block")]
     BlockTimeout,
 }
@@ -436,7 +436,7 @@ impl PeerConnection {
                 .map_err(|e| e.to_string())?;
 
             let job: Option<PieceJob> = reply_rx.await.map_err(|e| e.to_string())?;
-            
+
             // If no job available, wait and try again
             let job = match job {
                 Some(j) => j,
@@ -451,7 +451,7 @@ impl PeerConnection {
 
             // Submit piece to manager for verification
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-            
+
             manager_tx
                 .send(PeerToManagerMsg::SubmitPiece {
                     piece_index: job.piece_index,
@@ -460,7 +460,7 @@ impl PeerConnection {
                 })
                 .await
                 .map_err(|e| e.to_string())?;
-            
+
             // Wait for verification result
             let _is_valid = reply_rx.await.map_err(|e| e.to_string())?;
         }
@@ -469,44 +469,48 @@ impl PeerConnection {
     async fn download_piece(&mut self, job: &PieceJob) -> Result<Vec<u8>, String> {
         // Block size is typically 16KB (16384 bytes)
         const BLOCK_SIZE: u32 = 16384;
-        
+
         // Buffer to collect all blocks
         let mut piece_data = Vec::with_capacity(job.piece_length as usize);
-        
+
         // Start at the beginning of the piece
         let mut offset = 0u32;
-        
+
         // Keep downloading until we have the whole piece
         while offset < job.piece_length {
             // Calculate how many bytes to request in this block
             // (last block might be smaller than BLOCK_SIZE)
             let block_size = std::cmp::min(BLOCK_SIZE, job.piece_length - offset);
-            
+
             // Request this block from the peer
             let request = Request {
                 index: job.piece_index,
                 begin: offset,
                 length: block_size,
             };
-            
+
             self.send(PeerMessage::Request(request))
                 .await
                 .map_err(|e| e.to_string())?;
-            
+
             // Wait for the peer to send us the block
             let block_data = self.wait_for_block(job.piece_index, offset).await?;
-            
+
             // Add this block to our piece data
             piece_data.extend_from_slice(&block_data);
-            
+
             // Move to the next block
             offset += block_size;
         }
-        
+
         Ok(piece_data)
     }
 
-    async fn wait_for_block(&mut self, expected_index: u32, expected_offset: u32) -> Result<Vec<u8>, String> {
+    async fn wait_for_block(
+        &mut self,
+        expected_index: u32,
+        expected_offset: u32,
+    ) -> Result<Vec<u8>, String> {
         loop {
             match self.next().await {
                 Some(Ok(PeerMessage::Piece(piece))) => {

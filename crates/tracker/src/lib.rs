@@ -22,29 +22,29 @@ use bitcrab_torrent::TorrentFile;
 use rand::Rng;
 use std::net::Ipv4Addr;
 use std::time::Duration;
-use tokio::net::UdpSocket;
 use thiserror::Error;
+use tokio::net::UdpSocket;
 
 #[derive(Error, Debug)]
 pub enum TrackerError {
     #[error("HTTP request failed: {0}")]
     HttpRequest(#[from] reqwest::Error),
-    
+
     #[error("Failed to parse tracker response: {0}")]
     ParseResponse(String),
-    
+
     #[error("Tracker returned error: {0}")]
     TrackerFailure(String),
-    
+
     #[error("Invalid peer data: {0}")]
     InvalidPeerData(String),
-    
+
     #[error("UDP operation failed: {0}")]
     UdpError(#[from] std::io::Error),
-    
+
     #[error("Connection timeout")]
     Timeout,
-    
+
     #[error("Invalid response from tracker")]
     InvalidResponse,
 }
@@ -79,7 +79,7 @@ impl TrackerResponse {
     pub fn peers(&self) -> &[Peer] {
         &self.peers
     }
-    
+
     /// Returns the recommended re-announce interval in seconds.
     pub fn interval(&self) -> i64 {
         self.interval
@@ -91,7 +91,7 @@ impl Peer {
     pub fn ip(&self) -> &Ipv4Addr {
         &self.ip
     }
-    
+
     /// Returns the port number of the peer.
     pub fn port(&self) -> u16 {
         self.port
@@ -440,10 +440,8 @@ async fn send_connect_request(socket: &UdpSocket, tracker_addr: &str) -> Result<
 
     // Receive response with timeout
     let mut response = vec![0u8; 16];
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
-        socket.recv_from(&mut response)
-    ).await;
+    let result =
+        tokio::time::timeout(Duration::from_secs(5), socket.recv_from(&mut response)).await;
 
     match result {
         Ok(Ok((len, _addr))) => {
@@ -451,19 +449,20 @@ async fn send_connect_request(socket: &UdpSocket, tracker_addr: &str) -> Result<
             if len < 16 {
                 return Err(format!("Connect response too short: {} bytes", len));
             }
-            
+
             // Validate action (should be 0)
             let action = u32::from_be_bytes([response[0], response[1], response[2], response[3]]);
             if action != 0 {
                 return Err(format!("Invalid action in connect response: {}", action));
             }
-            
+
             // Validate transaction ID
-            let response_transaction_id = u32::from_be_bytes([response[4], response[5], response[6], response[7]]);
+            let response_transaction_id =
+                u32::from_be_bytes([response[4], response[5], response[6], response[7]]);
             if response_transaction_id != transaction_id {
                 return Err("Transaction ID mismatch in connect response".to_string());
             }
-            
+
             // Parse connection_id from response
             let mut connection_id_bytes = [0u8; 8];
             connection_id_bytes.copy_from_slice(&response[8..16]);
@@ -522,10 +521,8 @@ async fn send_announce_request(
 
     // Receive response with timeout
     let mut response = vec![0u8; 2048];
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
-        socket.recv_from(&mut response)
-    ).await;
+    let result =
+        tokio::time::timeout(Duration::from_secs(5), socket.recv_from(&mut response)).await;
 
     let len = match result {
         Ok(Ok((len, _addr))) => {
@@ -533,7 +530,7 @@ async fn send_announce_request(
             if len < 20 {
                 return Err(format!("Announce response too short: {} bytes", len));
             }
-            
+
             // Validate action (should be 1)
             let action = u32::from_be_bytes([response[0], response[1], response[2], response[3]]);
             if action != 1 {
@@ -544,13 +541,14 @@ async fn send_announce_request(
                 }
                 return Err(format!("Invalid action in announce response: {}", action));
             }
-            
+
             // Validate transaction ID
-            let response_transaction_id = u32::from_be_bytes([response[4], response[5], response[6], response[7]]);
+            let response_transaction_id =
+                u32::from_be_bytes([response[4], response[5], response[6], response[7]]);
             if response_transaction_id != transaction_id {
                 return Err("Transaction ID mismatch in announce response".to_string());
             }
-            
+
             len
         }
         Ok(Err(e)) => return Err(format!("Failed to receive announce response: {}", e)),
