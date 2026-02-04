@@ -6,14 +6,15 @@
 
 - 📄 Parse `.torrent` files (Bencode format)
 - 🔍 Communicate with HTTP and UDP trackers (BEP 15)
-- 🌐 Support for `announce-list` fallback
+- 🌐 Support for `announce-list` fallback with automatic retry
 - 🤝 Connect to peers using BitTorrent protocol
 - 📦 Download pieces in parallel from multiple peers
 - ✅ Verify downloaded pieces with SHA1 hashing
 - 🔄 Automatic piece distribution across peer workers
 - ⏱️ Timeout detection and piece requeuing
 - 💾 Write completed downloads to disk
-- 🔒 Security validations (transaction IDs, buffer checks)
+- 🔒 Security validations (transaction IDs, response validation)
+- 🎯 Detailed error reporting for debugging tracker/protocol issues
 
 ## 🚀 Quick Start
 
@@ -55,14 +56,16 @@ bitcrab/
 
 ### How It Works
 
-1. Parse the `.torrent` file to extract metadata
-2. Contact the tracker (HTTP or UDP) to get list of available peers
-3. Connect to peers and perform protocol handshake
-4. Manager assigns pieces to available peers
-5. Each peer downloads pieces block-by-block (16KB blocks)
-6. Verify each piece with SHA1 hash
-7. Retry failed pieces automatically
-8. Write completed file to disk when all pieces downloaded
+1. **Parse torrent**: Extract metadata (announce URLs, info hash, pieces) from `.torrent` file
+2. **Contact trackers**: Try primary tracker, fallback to announce-list if needed
+   - Supports HTTP/HTTPS (BEP 3) and UDP (BEP 15) protocols
+   - Validates responses and provides detailed error messages
+3. **Handshake with peers**: Connect to peers from tracker response
+4. **Piece assignment**: Manager distributes pieces to available peers based on their bitfield
+5. **Download blocks**: Each peer downloads pieces block-by-block (16KB blocks)
+6. **Verify pieces**: SHA1 hash validation for each completed piece
+7. **Retry mechanism**: Automatic timeout detection and piece requeuing
+8. **Write to disk**: Save completed file when all pieces downloaded and verified
 
 ## 🧪 Testing Strategy
 
@@ -70,7 +73,8 @@ This project focuses on integration testing through actual torrent downloads.
 Unit tests are included for:
 - Bencode encoding/decoding (`bitcrab-bencode`)
 - Torrent file parsing (`bitcrab-torrent`)
-- Tracker communication (`tracker`)
+- Tracker response parsing (`tracker`)
+- Bitfield operations (`manager`)
 
 Complex async networking and state management are verified through
 end-to-end testing with real torrents.
@@ -81,16 +85,27 @@ end-to-end testing with real torrents.
 - **Tokio** - Async runtime for concurrent networking
 - **SHA1** - Cryptographic hashing for piece verification
 - **Reqwest** - HTTP client for tracker communication
+- **Thiserror** - Ergonomic error handling
+- **Tokio-util** - Codec utilities for framed message parsing
 
 ## 📚 BitTorrent Protocol Implementation
 
 Implements core features from:
-- **BEP 3**: The BitTorrent Protocol Specification
+- **BEP 3**: The BitTorrent Protocol Specification (HTTP trackers, peer protocol)
 - **BEP 15**: UDP Tracker Protocol
-- Peer handshake and message exchange
-- Piece selection and download
-- Multi-peer coordination
-- Timeout handling and piece requeuing
+  - Connection handshake with magic constant
+  - Announce requests with transaction ID validation
+  - Binary peer list parsing (compact format)
+  - Error response handling (action=3)
+- **Peer Wire Protocol**:
+  - Handshake with info hash verification
+  - Keep-alive, choke/unchoke, interested/not interested
+  - Have, bitfield, request, piece, cancel messages
+- **Security & Validation**:
+  - Transaction ID verification to prevent spoofing
+  - Response length validation before parsing
+  - SHA1 hash verification for all downloaded pieces
+  - Timeout handling for stalled downloads
 
 
 ## 📝 License
