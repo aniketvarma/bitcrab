@@ -5,11 +5,15 @@
 ## ✨ Features
 
 - 📄 Parse `.torrent` files (Bencode format)
-- 🔍 Communicate with HTTP trackers
+- 🔍 Communicate with HTTP and UDP trackers (BEP 15)
+- 🌐 Support for `announce-list` fallback
 - 🤝 Connect to peers using BitTorrent protocol
 - 📦 Download pieces in parallel from multiple peers
 - ✅ Verify downloaded pieces with SHA1 hashing
 - 🔄 Automatic piece distribution across peer workers
+- ⏱️ Timeout detection and piece requeuing
+- 💾 Write completed downloads to disk
+- 🔒 Security validations (transaction IDs, buffer checks)
 
 ## 🚀 Quick Start
 
@@ -32,9 +36,9 @@ bitcrab/
 ├── crates/
 │   ├── bitcrab-bencode/    # Bencode format parser
 │   ├── bitcrab-torrent/    # .torrent file parser
-│   ├── tracker/            # Tracker communication (HTTP)
+│   ├── tracker/            # Tracker communication (HTTP & UDP)
 │   ├── peer-protocol/      # Peer protocol implementation
-│   └── manager/            # Download manager (piece distribution)
+│   └── manager/            # Download manager (piece distribution & file I/O)
 └── src/
     └── main.rs             # CLI application
 ```
@@ -52,12 +56,13 @@ bitcrab/
 ### How It Works
 
 1. Parse the `.torrent` file to extract metadata
-2. Contact the tracker to get list of available peers
+2. Contact the tracker (HTTP or UDP) to get list of available peers
 3. Connect to peers and perform protocol handshake
 4. Manager assigns pieces to available peers
 5. Each peer downloads pieces block-by-block (16KB blocks)
 6. Verify each piece with SHA1 hash
 7. Retry failed pieces automatically
+8. Write completed file to disk when all pieces downloaded
 
 ## 🧪 Testing Strategy
 
@@ -81,16 +86,12 @@ end-to-end testing with real torrents.
 
 Implements core features from:
 - **BEP 3**: The BitTorrent Protocol Specification
+- **BEP 15**: UDP Tracker Protocol
 - Peer handshake and message exchange
 - Piece selection and download
 - Multi-peer coordination
+- Timeout handling and piece requeuing
 
-## 🎯 Development Timeline
-
-- ✅ **Week 1:** Parse `.torrent` files (Bencode)
-- ✅ **Week 2:** Contact trackers and get peer lists
-- ✅ **Week 3:** Implement BitTorrent peer protocol
-- ✅ **Week 4:** Download files from multiple peers
 
 ## 📝 License
 
