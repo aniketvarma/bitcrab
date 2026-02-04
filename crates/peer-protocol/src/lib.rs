@@ -1,11 +1,11 @@
+use manager::{Bitfield, PeerToManagerMsg, PieceJob};
 use bytes::{Buf, BufMut, BytesMut};
+use futures::{SinkExt, StreamExt};
+use std::io;
+use tokio::sync::mpsc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Decoder, Encoder, Framed};
-use futures::{SinkExt, StreamExt};
-use core::num;
-use std::io::{self, ErrorKind};
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handshake {
@@ -96,8 +96,6 @@ pub async fn perform_handshake(
 
     let peer_handshake = Handshake::from_bytes(&response_bytes)?;
 
-    //validation of info_hash
-
     if info_hash != &peer_handshake.info_hash {
         return Err("Info hash mismatch in handshake response".into());
     }
@@ -130,26 +128,6 @@ pub enum PeerMessage {
     Request(Request),
     Piece(Piece),
     Cancel(Request),
-}
-
-pub struct Bitfield(pub Vec<u8>);
-
-impl Bitfield {
-    /// Checks if the peer has the specified piece.
-    pub fn has_piece(&self, index: usize) -> bool {
-        let byte_index = index / 8;
-        // The bitfield is read from high bit to low bit.
-        // So bit 0 is the most significant bit of the first byte.
-        let bit_index_in_byte = 7 - (index % 8);
-
-        if byte_index < self.0.len() {
-            // Check if the specific bit is set
-            (self.0[byte_index] >> bit_index_in_byte) & 1 != 0
-        } else {
-            // If the index is out of bounds of the bitfield, they don't have it.
-            false
-        }
-    }
 }
 
 pub struct PeerState {
@@ -185,20 +163,19 @@ impl PeerState {
 
 pub struct PeerCodec;
 
-impl Decoder for PeerCodec{
+impl Decoder for PeerCodec {
     type Item = PeerMessage;
     type Error = std::io::Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
-        
         if src.len() < 4 {
             return Ok(None);
-        } 
+        }
 
         let mut msg_len_bytes = &src[..4];
         let msg_len = msg_len_bytes.get_u32() as usize;
 
-        if src.len() < 4 + msg_len{
+        if src.len() < 4 + msg_len {
             src.reserve(4 + msg_len - src.len());
             return Ok(None);
         }
@@ -211,9 +188,7 @@ impl Decoder for PeerCodec{
 
         let msg_id = src.get_u8();
 
-
-
-        let payload_len = msg_len -1;
+        let payload_len = msg_len - 1;
 
         let msg = match msg_id {
             0 => PeerMessage::Choke,
@@ -223,30 +198,42 @@ impl Decoder for PeerCodec{
             4 => {
                 let piece_index = src.get_u32();
                 PeerMessage::Have(piece_index)
-            },
+            }
             5 => {
                 let bitfield = src.split_to(payload_len).to_vec();
                 PeerMessage::Bitfield(bitfield)
-            },
+            }
             6 => {
                 let index = src.get_u32();
                 let begin = src.get_u32();
                 let len = src.get_u32();
-                PeerMessage::Request(Request { index, begin, length: len })
-            },
+                PeerMessage::Request(Request {
+                    index,
+                    begin,
+                    length: len,
+                })
+            }
             7 => {
                 let index = src.get_u32();
                 let begin = src.get_u32();
                 // Block is whatever is left in the payload
                 let block = src.split_to(payload_len - 8).to_vec();
-                PeerMessage::Piece(Piece { index, begin, block })
-            },
+                PeerMessage::Piece(Piece {
+                    index,
+                    begin,
+                    block,
+                })
+            }
             8 => {
                 let index = src.get_u32();
                 let begin = src.get_u32();
                 let len = src.get_u32();
-                PeerMessage::Cancel(Request { index, begin, length: len })
-            },
+                PeerMessage::Cancel(Request {
+                    index,
+                    begin,
+                    length: len,
+                })
+            }
             _ => {
                 // Unknown ID: consume bytes to stay in sync
                 src.advance(payload_len);
@@ -255,11 +242,7 @@ impl Decoder for PeerCodec{
         };
 
         Ok(Some(msg))
-
-
     }
-
-
 }
 
 impl Encoder<PeerMessage> for PeerCodec {
@@ -342,7 +325,7 @@ impl Encoder<PeerMessage> for PeerCodec {
 
 pub struct PeerConnection {
     pub socket: Framed<TcpStream, PeerCodec>,
-    pub state: PeerState
+    pub state: PeerState,
 }
 
 impl PeerConnection {
@@ -353,11 +336,166 @@ impl PeerConnection {
         }
     }
 
+    pub async fn connect(
+        peer_addr: &str,
+        info_hash: &[u8; 20],
+        peer_id: &[u8; 20],
+        num_pieces: usize,
+    ) -> Result<(Self, Handshake), String> {
+        // perform handshake
+
+        let (stream, peer_handshake) = perform_handshake(peer_addr, info_hash, peer_id).await?;
+
+        // create PeerConnection struct
+
+        let connection = PeerConnection::new(stream, num_pieces);
+
+        Ok((connection, peer_handshake))
+    }
+
     pub async fn next(&mut self) -> Option<Result<PeerMessage, io::Error>> {
         self.socket.next().await
     }
 
     pub async fn send(&mut self, msg: PeerMessage) -> Result<(), io::Error> {
         self.socket.send(msg).await
+    }
+
+    pub async fn run(&mut self, manager_tx: mpsc::Sender<PeerToManagerMsg>) -> Result<(), String> {
+        // Wait for bitfield
+        loop {
+            match self.next().await {
+                Some(Ok(PeerMessage::Bitfield(bits))) => {
+                    self.state.bitfield = Bitfield(bits);
+                    break;
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => return Err(format!("Socket error: {}", e)),
+                None => return Err("Connection closed".to_string()),
+            }
+        }
+
+        // Send interested message
+        self.send(PeerMessage::Interested)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.state.am_interested = true;
+
+        // Wait for unchoke
+        loop {
+            match self.next().await {
+                Some(Ok(PeerMessage::Unchoke)) => {
+                    self.state.peer_choking = false;
+                    break;
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => return Err(format!("Socket error: {}", e)),
+                None => return Err("Connection closed".to_string()),
+            }
+        }
+
+        // Main download loop
+        loop {
+            // Request job from manager
+            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+
+            manager_tx
+                .send(PeerToManagerMsg::RequestJob {
+                    bitfield: self.state.bitfield.clone(),
+                    reply_channel: reply_tx,
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+
+            let job: Option<PieceJob> = reply_rx.await.map_err(|e| e.to_string())?;
+            
+            // If no job available, wait and try again
+            let job = match job {
+                Some(j) => j,
+                None => {
+                    tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+                    continue;
+                }
+            };
+
+            // Download the piece
+            let piece_data = self.download_piece(&job).await?;
+
+            // Submit piece to manager for verification
+            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+            
+            manager_tx
+                .send(PeerToManagerMsg::SubmitPiece {
+                    piece_index: job.piece_index,
+                    data: piece_data,
+                    reply_channel: reply_tx,
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            
+            // Wait for verification result
+            let _is_valid = reply_rx.await.map_err(|e| e.to_string())?;
+        }
+    }
+
+    async fn download_piece(&mut self, job: &PieceJob) -> Result<Vec<u8>, String> {
+        // Block size is typically 16KB (16384 bytes)
+        const BLOCK_SIZE: u32 = 16384;
+        
+        // Buffer to collect all blocks
+        let mut piece_data = Vec::with_capacity(job.piece_length as usize);
+        
+        // Start at the beginning of the piece
+        let mut offset = 0u32;
+        
+        // Keep downloading until we have the whole piece
+        while offset < job.piece_length {
+            // Calculate how many bytes to request in this block
+            // (last block might be smaller than BLOCK_SIZE)
+            let block_size = std::cmp::min(BLOCK_SIZE, job.piece_length - offset);
+            
+            // Request this block from the peer
+            let request = Request {
+                index: job.piece_index,
+                begin: offset,
+                length: block_size,
+            };
+            
+            self.send(PeerMessage::Request(request))
+                .await
+                .map_err(|e| e.to_string())?;
+            
+            // Wait for the peer to send us the block
+            let block_data = self.wait_for_block(job.piece_index, offset).await?;
+            
+            // Add this block to our piece data
+            piece_data.extend_from_slice(&block_data);
+            
+            // Move to the next block
+            offset += block_size;
+        }
+        
+        Ok(piece_data)
+    }
+
+    async fn wait_for_block(&mut self, expected_index: u32, expected_offset: u32) -> Result<Vec<u8>, String> {
+        loop {
+            match self.next().await {
+                Some(Ok(PeerMessage::Piece(piece))) => {
+                    // Check if this is the block we requested
+                    if piece.index == expected_index && piece.begin == expected_offset {
+                        return Ok(piece.block);
+                    }
+                    // Otherwise, ignore and keep waiting
+                }
+                Some(Ok(PeerMessage::Choke)) => {
+                    self.state.peer_choking = true;
+                    return Err("Peer choked us".to_string());
+                }
+                Some(Ok(_)) => continue, // Ignore other messages
+                Some(Err(e)) => return Err(format!("Socket error: {}", e)),
+                None => return Err("Connection closed".to_string()),
+            }
+        }
     }
 }

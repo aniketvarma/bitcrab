@@ -1,22 +1,160 @@
-
+use std::collections::HashMap;
 use tokio::sync::{mpsc, oneshot};
 
-pub const BLOCK_SIZE: u32 = 16*1024; // 16 KB
+pub const BLOCK_SIZE: u32 = 16 * 1024; // 16 KB
 
+#[derive(Debug, Clone)]
+pub struct Bitfield(pub Vec<u8>);
+
+impl Bitfield {
+    /// Checks if the peer has the specified piece.
+    pub fn has_piece(&self, index: usize) -> bool {
+        let byte_index = index / 8;
+        let bit_index_in_byte = 7 - (index % 8);
+
+        if byte_index < self.0.len() {
+            (self.0[byte_index] >> bit_index_in_byte) & 1 != 0
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct PieceJob {
+    pub piece_index: u32,
+    pub piece_length: u32,
+}
 
 #[derive(Debug)]
 pub enum PeerToManagerMsg {
+    RequestJob {
+        bitfield: Bitfield,
+        reply_channel: oneshot::Sender<Option<PieceJob>>,
+    },
 
-RequestJob {
+    SubmitPiece {
+        piece_index: u32,
+        data: Vec<u8>,
+        reply_channel: oneshot::Sender<bool>,
+    },
+}
 
-    reply_channel: oneshot::Sender<Option<u32>>
-},
+/// Manages piece distribution across peer workers
+pub struct DownloadManager {
+    /// Pieces waiting to be downloaded
+    pending_pieces: Vec<u32>,
+    /// Pieces currently being downloaded
+    in_progress: HashMap<u32, usize>,
+    /// Completed pieces count
+    completed: u32,
+    /// Total number of pieces
+    total_pieces: u32,
+    /// Standard piece length (from torrent metadata)
+    piece_length: u32,
+    /// Total file size (to calculate last piece length)
+    total_size: u64,
+    /// Piece hashes for verification
+    piece_hashes: Vec<[u8; 20]>,
+    /// Channel to receive messages from peers
+    rx: mpsc::Receiver<PeerToManagerMsg>,
+}
 
- SubmitPiece{
-    piece_index: u32,
-    data: Vec<u8>,
-    reply_channel: oneshot::Sender<bool>,
- }
+impl DownloadManager {
+    pub fn new(
+        total_pieces: u32,
+        piece_length: u32,
+        total_size: u64,
+        piece_hashes: Vec<[u8; 20]>,
+    ) -> (Self, mpsc::Sender<PeerToManagerMsg>) {
+        let pending_pieces: Vec<u32> = (0..total_pieces).collect();
+        let (tx, rx) = mpsc::channel(100);
+        
+        let manager = DownloadManager {
+            pending_pieces,
+            in_progress: HashMap::new(),
+            completed: 0,
+            total_pieces,
+            piece_length,
+            total_size,
+            piece_hashes,
+            rx,
+        };
+        
+        (manager, tx)
+    }
 
-
+    pub async fn run(&mut self) {
+        while let Some(msg) = self.rx.recv().await {
+            match msg {
+                PeerToManagerMsg::RequestJob { bitfield, reply_channel } => {
+                    let job = self.assign_piece(&bitfield);
+                    let _ = reply_channel.send(job);
+                }
+                
+                PeerToManagerMsg::SubmitPiece { piece_index, data, reply_channel } => {
+                    let is_valid = self.verify_and_save_piece(piece_index, data);
+                    let _ = reply_channel.send(is_valid);
+                }
+            }
+        }
+    }
+    
+    /// Find a piece the peer can download
+    fn assign_piece(&mut self, bitfield: &Bitfield) -> Option<PieceJob> {
+        // Find first pending piece that peer has
+        let piece_index = self.pending_pieces
+            .iter()
+            .find(|&&idx| bitfield.has_piece(idx as usize))
+            .copied()?;
+        
+        // Remove from pending and mark as in-progress
+        self.pending_pieces.retain(|&x| x != piece_index);
+        self.in_progress.insert(piece_index, 1);
+        
+        // Calculate piece length (last piece might be smaller)
+        let piece_length = if piece_index == self.total_pieces - 1 {
+            // Last piece: total_size - (all previous pieces)
+            let last_piece_size = self.total_size - (piece_index as u64 * self.piece_length as u64);
+            last_piece_size as u32
+        } else {
+            self.piece_length
+        };
+        
+        Some(PieceJob {
+            piece_index,
+            piece_length,
+        })
+    }
+    
+    /// Verify piece hash and save it
+    fn verify_and_save_piece(&mut self, piece_index: u32, data: Vec<u8>) -> bool {
+        // Calculate hash of downloaded data
+        use sha1::{Sha1, Digest};
+        let mut hasher = Sha1::new();
+        hasher.update(&data);
+        let hash: [u8; 20] = hasher.finalize().into();
+        
+        // Compare with expected hash
+        let expected_hash = &self.piece_hashes[piece_index as usize];
+        
+        if &hash == expected_hash {
+            // Hash matches - piece is valid
+            self.in_progress.remove(&piece_index);
+            self.completed += 1;
+            
+            // TODO: Save piece to disk
+            println!("Piece {} verified! ({}/{})", piece_index, self.completed, self.total_pieces);
+            
+            true
+        } else {
+            // Hash mismatch - put piece back in queue
+            self.in_progress.remove(&piece_index);
+            self.pending_pieces.push(piece_index);
+            
+            println!("Piece {} failed verification", piece_index);
+            
+            false
+        }
+    }
 }

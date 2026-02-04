@@ -12,3 +12,4 @@ bitcrab-torrent = { path = "../bitcrab-torrent" }
 urlencoding = {workspace = true}
 reqwest = {workspace = true}
 rand = {workspace = true}
+tokio = {workspace = true}

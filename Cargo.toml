@@ -1,6 +1,20 @@
 
+[package]
+name = "bitcrab"
+version = "0.1.0"
+edition = "2021"
+authors = ["Aniket Varma <aniketvarma@outlook.com>"]
+license = "MIT"
+
+[dependencies]
+bitcrab-torrent = { path = "crates/bitcrab-torrent" }
+manager = { path = "crates/manager" }
+peer-protocol = { path = "crates/peer-protocol" }
+tracker = { path = "crates/tracker" }
+tokio = { workspace = true }
+
 [workspace]
-members = ["crates/bitcrab-bencode", "crates/bitcrab-torrent", "crates/tracker"]
+members = ["crates/bitcrab-bencode", "crates/bitcrab-torrent", "crates/manager", "crates/peer-protocol", "crates/tracker"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -10,7 +24,10 @@ tempfile = "3.8"
 hex = "0.4"
 urlencoding = "2.1"
 reqwest = { version = "0.11", features = ["blocking"] }
-
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["codec"] } 
+futures = "0.3"
+bytes = "1.9" 
 # Error handling
 anyhow = "1.0"
 thiserror = "1.0"

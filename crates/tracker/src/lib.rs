@@ -22,6 +22,7 @@ use bitcrab_torrent::TorrentFile;
 use rand::Rng;
 use std::net::Ipv4Addr;
 use std::time::Duration;
+use tokio::net::UdpSocket;
 
 /// Represents a peer in the BitTorrent swarm.
 ///
@@ -46,6 +47,30 @@ pub struct TrackerResponse {
     interval: i64,
     /// List of peers currently in the swarm for this torrent.
     peers: Vec<Peer>,
+}
+
+impl TrackerResponse {
+    /// Returns a reference to the list of peers.
+    pub fn peers(&self) -> &[Peer] {
+        &self.peers
+    }
+    
+    /// Returns the recommended re-announce interval in seconds.
+    pub fn interval(&self) -> i64 {
+        self.interval
+    }
+}
+
+impl Peer {
+    /// Returns the IP address of the peer.
+    pub fn ip(&self) -> &Ipv4Addr {
+        &self.ip
+    }
+    
+    /// Returns the port number of the peer.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
 }
 
 /// Generates a unique 20-byte peer ID for this client.
@@ -321,6 +346,162 @@ pub fn get_peers(
     let parsed_tracker_response = parse_tracker_response(&parsed_bencode)?;
 
     Ok(parsed_tracker_response)
+}
+
+/// Contact UDP tracker (BEP 15)
+pub async fn get_peers_udp(
+    tracker_url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &str,
+    port: u16,
+    left: i64,
+) -> Result<TrackerResponse, String> {
+    // Parse URL to get host and port
+    let url = tracker_url
+        .strip_prefix("udp://")
+        .ok_or("Not a UDP tracker")?;
+
+    let socket = UdpSocket::bind("0.0.0.0:0")
+        .await
+        .map_err(|e| format!("Failed to bind UDP socket: {}", e))?;
+
+    // Step 1: Connect request
+    let connection_id = send_connect_request(&socket, url).await?;
+
+    // Convert peer_id string to bytes
+    let peer_id_bytes: [u8; 20] = {
+        let bytes = peer_id.as_bytes();
+        let mut arr = [0u8; 20];
+        let len = bytes.len().min(20);
+        arr[..len].copy_from_slice(&bytes[..len]);
+        arr
+    };
+
+    // Step 2: Announce request
+    let peers = send_announce_request(
+        &socket,
+        url,
+        connection_id,
+        info_hash,
+        &peer_id_bytes,
+        port,
+        0,
+        0,
+        left as u64,
+    )
+    .await?;
+
+    Ok(TrackerResponse {
+        interval: 1800,
+        peers,
+    })
+}
+
+async fn send_connect_request(socket: &UdpSocket, tracker_addr: &str) -> Result<u64, String> {
+    let mut buf = vec![0u8; 16];
+
+    // Protocol ID: 0x41727101980 (magic constant)
+    buf[0..8].copy_from_slice(&0x41727101980u64.to_be_bytes());
+    // Action: 0 (connect)
+    buf[8..12].copy_from_slice(&0u32.to_be_bytes());
+    // Transaction ID: random
+    let transaction_id = rand::random::<u32>();
+    buf[12..16].copy_from_slice(&transaction_id.to_be_bytes());
+
+    socket
+        .send_to(&buf, tracker_addr)
+        .await
+        .map_err(|e| format!("Failed to send connect: {}", e))?;
+
+    // Receive response with timeout
+    let mut response = vec![0u8; 16];
+    let result = tokio::time::timeout(Duration::from_secs(5), socket.recv(&mut response)).await;
+
+    match result {
+        Ok(Ok(_)) => {
+            // Parse connection_id from response
+            let mut connection_id_bytes = [0u8; 8];
+            connection_id_bytes.copy_from_slice(&response[8..16]);
+            Ok(u64::from_be_bytes(connection_id_bytes))
+        }
+        Ok(Err(e)) => Err(format!("Failed to receive connect response: {}", e)),
+        Err(_) => Err("Connect request timed out".to_string()),
+    }
+}
+
+async fn send_announce_request(
+    socket: &UdpSocket,
+    tracker_addr: &str,
+    connection_id: u64,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    port: u16,
+    uploaded: u64,
+    downloaded: u64,
+    left: u64,
+) -> Result<Vec<Peer>, String> {
+    let mut buf = vec![0u8; 98];
+
+    // Connection ID
+    buf[0..8].copy_from_slice(&connection_id.to_be_bytes());
+    // Action: 1 (announce)
+    buf[8..12].copy_from_slice(&1u32.to_be_bytes());
+    // Transaction ID
+    let transaction_id = rand::random::<u32>();
+    buf[12..16].copy_from_slice(&transaction_id.to_be_bytes());
+    // Info hash
+    buf[16..36].copy_from_slice(info_hash);
+    // Peer ID
+    buf[36..56].copy_from_slice(peer_id);
+    // Downloaded
+    buf[56..64].copy_from_slice(&downloaded.to_be_bytes());
+    // Left
+    buf[64..72].copy_from_slice(&left.to_be_bytes());
+    // Uploaded
+    buf[72..80].copy_from_slice(&uploaded.to_be_bytes());
+    // Event: 2 (started)
+    buf[80..84].copy_from_slice(&2u32.to_be_bytes());
+    // IP: 0 (default)
+    buf[84..88].copy_from_slice(&0u32.to_be_bytes());
+    // Key: random
+    buf[88..92].copy_from_slice(&rand::random::<u32>().to_be_bytes());
+    // Num want: -1 (default)
+    buf[92..96].copy_from_slice(&(-1i32).to_be_bytes());
+    // Port
+    buf[96..98].copy_from_slice(&port.to_be_bytes());
+
+    socket
+        .send_to(&buf, tracker_addr)
+        .await
+        .map_err(|e| format!("Failed to send announce: {}", e))?;
+
+    // Receive response with timeout
+    let mut response = vec![0u8; 2048];
+    let result = tokio::time::timeout(Duration::from_secs(5), socket.recv(&mut response)).await;
+
+    let len = match result {
+        Ok(Ok(len)) => len,
+        Ok(Err(e)) => return Err(format!("Failed to receive announce response: {}", e)),
+        Err(_) => return Err("Announce request timed out".to_string()),
+    };
+
+    // Parse peers (starting at byte 20, 6 bytes per peer)
+    let mut peers = Vec::new();
+    let peer_data = &response[20..len];
+
+    for chunk in peer_data.chunks(6) {
+        if chunk.len() == 6 {
+            let ip = Ipv4Addr::new(chunk[0], chunk[1], chunk[2], chunk[3]);
+            let port = u16::from_be_bytes([chunk[4], chunk[5]]);
+            peers.push(Peer { ip, port });
+        }
+    }
+
+    if peers.is_empty() {
+        return Err("No peers returned from tracker".to_string());
+    }
+
+    Ok(peers)
 }
 
 #[cfg(test)]

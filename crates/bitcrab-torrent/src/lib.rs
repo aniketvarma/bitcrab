@@ -91,21 +91,45 @@ impl TorrentFile {
             hasher.finalize().into()
         };
 
-        // Step 6: Extract the tracker URL (announce)
-        // This is the HTTP/HTTPS URL of the tracker server that coordinates peers
+        // Step 6: Extract the tracker URL (announce or announce-list)
+        // Try 'announce' first, if not present, use first from 'announce-list'
         let announce: String = {
-            let announce_bytes = dict
-                .get("announce")
-                .ok_or("Missing 'announce' field")?
-                .get_string()
-                .ok_or("Missing 'announce' string field")?;
-
-            String::from_utf8(announce_bytes.to_vec()).map_err(|e| {
-                format!(
-                    "Invalid tracker url string bytes for utf-8 encoding : {}",
-                    e
-                )
-            })?
+            if let Some(announce_value) = dict.get("announce") {
+                let announce_bytes = announce_value
+                    .get_string()
+                    .ok_or("'announce' field is not a string")?;
+                String::from_utf8(announce_bytes.to_vec()).map_err(|e| {
+                    format!(
+                        "Invalid tracker url string bytes for utf-8 encoding : {}",
+                        e
+                    )
+                })?
+            } else if let Some(announce_list_value) = dict.get("announce-list") {
+                // announce-list is a list of lists of trackers
+                let announce_list = announce_list_value
+                    .get_list()
+                    .ok_or("'announce-list' is not a list")?;
+                
+                // Get first tier
+                let first_tier = announce_list
+                    .get(0)
+                    .ok_or("'announce-list' is empty")?
+                    .get_list()
+                    .ok_or("First tier in announce-list is not a list")?;
+                
+                // Get first tracker from first tier
+                let tracker_bytes = first_tier
+                    .get(0)
+                    .ok_or("First tier is empty")?
+                    .get_string()
+                    .ok_or("Tracker URL is not a string")?;
+                
+                String::from_utf8(tracker_bytes.to_vec()).map_err(|e| {
+                    format!("Invalid tracker url encoding: {}", e)
+                })?
+            } else {
+                return Err("Missing both 'announce' and 'announce-list' fields".to_string());
+            }
         };
 
         // Step 7: Get the info dictionary containing file metadata

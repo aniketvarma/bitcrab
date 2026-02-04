@@ -1,28 +1,101 @@
 # BitCrab 🦀
 
-**BitCrab** is a fully functional fast BitTorrent client Cli . It is being built from scratch in **Rust**.
+**BitCrab** is a functional BitTorrent client CLI built from scratch in **Rust**. It implements the core BitTorrent protocol (BEP 3) for downloading files from peers.
 
-## 🚧 Current Status
-**Week 3:** Implement BitTorrent peer protocol
+## ✨ Features
+
+- 📄 Parse `.torrent` files (Bencode format)
+- 🔍 Communicate with HTTP trackers
+- 🤝 Connect to peers using BitTorrent protocol
+- 📦 Download pieces in parallel from multiple peers
+- ✅ Verify downloaded pieces with SHA1 hashing
+- 🔄 Automatic piece distribution across peer workers
+
+## 🚀 Quick Start
+
+### Build
+
+```bash
+cargo build --release
+```
+
+### Run
+
+```bash
+cargo run --release <path/to/torrent/file>
+```
 
 ## 📁 Project Structure
 
 ```
 bitcrab/
 ├── crates/
-│   ├── bencode/      # Bencode format parser
-│   ├── torrent/      # .torrent file parser
-│   ├── tracker/      # Tracker communication (HTTP)
-│   ├── peer/         # Peer protocol (TCP)
-│   └── download/     # Download manager (async)
-└── cli/              # Command-line interface
+│   ├── bitcrab-bencode/    # Bencode format parser
+│   ├── bitcrab-torrent/    # .torrent file parser
+│   ├── tracker/            # Tracker communication (HTTP)
+│   ├── peer-protocol/      # Peer protocol implementation
+│   └── manager/            # Download manager (piece distribution)
+└── src/
+    └── main.rs             # CLI application
 ```
 
-## 🎯 Goals & Roadmap
+## 🏗️ Architecture
 
-This project is structured around a 4-week development plan:
+### Core Components
 
-- [ ] **Week 1:** Parse `.torrent` files (Bencode) 
-- [ ] **Week 2:** Contact trackers and get peer lists
-- [x] **Week 3:** Implement BitTorrent peer protocol👈 *Currently working on this*
-- [ ] **Week 4:** Download files from multiple peers
+- **Bencode Parser**: Decodes `.torrent` files into structured data
+- **Tracker Client**: Contacts trackers to get peer lists
+- **Download Manager**: Coordinates piece downloads across multiple peers
+- **Peer Connection**: Handles BitTorrent protocol handshake and messaging
+- **Piece Verification**: Validates downloaded pieces using SHA1 hashes
+
+### How It Works
+
+1. Parse the `.torrent` file to extract metadata
+2. Contact the tracker to get list of available peers
+3. Connect to peers and perform protocol handshake
+4. Manager assigns pieces to available peers
+5. Each peer downloads pieces block-by-block (16KB blocks)
+6. Verify each piece with SHA1 hash
+7. Retry failed pieces automatically
+
+## 🧪 Testing Strategy
+
+This project focuses on integration testing through actual torrent downloads.
+Unit tests are included for:
+- Bencode encoding/decoding (`bitcrab-bencode`)
+- Torrent file parsing (`bitcrab-torrent`)
+- Tracker communication (`tracker`)
+
+Complex async networking and state management are verified through
+end-to-end testing with real torrents.
+
+## 🛠️ Technologies
+
+- **Rust** - Systems programming language
+- **Tokio** - Async runtime for concurrent networking
+- **SHA1** - Cryptographic hashing for piece verification
+- **Reqwest** - HTTP client for tracker communication
+
+## 📚 BitTorrent Protocol Implementation
+
+Implements core features from:
+- **BEP 3**: The BitTorrent Protocol Specification
+- Peer handshake and message exchange
+- Piece selection and download
+- Multi-peer coordination
+
+## 🎯 Development Timeline
+
+- ✅ **Week 1:** Parse `.torrent` files (Bencode)
+- ✅ **Week 2:** Contact trackers and get peer lists
+- ✅ **Week 3:** Implement BitTorrent peer protocol
+- ✅ **Week 4:** Download files from multiple peers
+
+## 📝 License
+
+MIT
+
+## 👤 Author
+
+Aniket Varma
