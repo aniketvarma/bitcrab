@@ -44,10 +44,12 @@ pub enum PeerToManagerMsg {
 pub struct DownloadManager {
     /// Pieces waiting to be downloaded
     pending_pieces: Vec<u32>,
-    /// Pieces currently being downloaded
-    in_progress: HashMap<u32, usize>,
+    /// Pieces currently being downloaded (track timestamp for timeout)
+    in_progress: HashMap<u32, std::time::Instant>,
     /// Completed pieces count
     completed: u32,
+    /// Storage for downloaded pieces
+    pieces: HashMap<u32, Vec<u8>>,
     /// Total number of pieces
     total_pieces: u32,
     /// Standard piece length (from torrent metadata)
@@ -79,6 +81,7 @@ impl DownloadManager {
             total_size,
             piece_hashes,
             rx,
+            pieces: HashMap::new(),
         };
         
         (manager, tx)
@@ -108,9 +111,9 @@ impl DownloadManager {
             .find(|&&idx| bitfield.has_piece(idx as usize))
             .copied()?;
         
-        // Remove from pending and mark as in-progress
+        // Remove from pending and mark as in-progress with timestamp
         self.pending_pieces.retain(|&x| x != piece_index);
-        self.in_progress.insert(piece_index, 1);
+        self.in_progress.insert(piece_index, std::time::Instant::now());
         
         // Calculate piece length (last piece might be smaller)
         let piece_length = if piece_index == self.total_pieces - 1 {
@@ -143,7 +146,9 @@ impl DownloadManager {
             self.in_progress.remove(&piece_index);
             self.completed += 1;
             
-            // TODO: Save piece to disk
+            // Save piece data
+            self.pieces.insert(piece_index, data);
+            
             println!("Piece {} verified! ({}/{})", piece_index, self.completed, self.total_pieces);
             
             true
@@ -152,9 +157,56 @@ impl DownloadManager {
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);
             
-            println!("Piece {} failed verification", piece_index);
+            eprintln!("Piece {} failed verification", piece_index);
             
             false
+        }
+    }
+    
+    /// Write all downloaded pieces to file
+    pub fn write_to_file(&self, file_path: &std::path::Path) -> Result<(), String> {
+        use std::fs::File;
+        use std::io::Write;
+        
+        let mut file = File::create(file_path)
+            .map_err(|e| format!("Failed to create file: {}", e))?;
+        
+        // Write pieces in order
+        for i in 0..self.total_pieces {
+            if let Some(piece_data) = self.pieces.get(&i) {
+                file.write_all(piece_data)
+                    .map_err(|e| format!("Failed to write piece {}: {}", i, e))?;
+            } else {
+                return Err(format!("Missing piece {}", i));
+            }
+        }
+        
+        file.flush()
+            .map_err(|e| format!("Failed to flush file: {}", e))?;
+        
+        Ok(())
+    }
+    
+    /// Check if download is complete
+    pub fn is_complete(&self) -> bool {
+        self.completed == self.total_pieces
+    }
+    
+    /// Requeue pieces that have been in progress too long (timeout)
+    pub fn requeue_stale_pieces(&mut self, timeout_secs: u64) {
+        let now = std::time::Instant::now();
+        let timeout = std::time::Duration::from_secs(timeout_secs);
+        
+        let stale: Vec<u32> = self.in_progress
+            .iter()
+            .filter(|(_, &start_time)| now.duration_since(start_time) > timeout)
+            .map(|(&idx, _)| idx)
+            .collect();
+        
+        for piece_index in stale {
+            self.in_progress.remove(&piece_index);
+            self.pending_pieces.push(piece_index);
+            eprintln!("Piece {} timed out, requeuing", piece_index);
         }
     }
 }

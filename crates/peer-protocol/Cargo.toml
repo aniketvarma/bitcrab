@@ -6,11 +6,7 @@ authors = ["Aniket Varma <aniketvarma@outlook.com>"]
 license = "MIT"
 
 [dependencies]
-bitcrab-bencode = { path = "../bitcrab-bencode" }
-bitcrab-torrent = { path = "../bitcrab-torrent" }
-tracker = { path = "../tracker" }
 manager = { path = "../manager" }
-sha1 = { workspace = true }
 bytes = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

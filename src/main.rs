@@ -29,7 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let peer_id = tracker::generate_peer_id();
     
     let tracker_response = if torrent.announce.starts_with("udp://") {
-        // UDP tracker
+        // UDP tracker (async)
         tracker::get_peers_udp(
             &torrent.announce,
             &torrent.info_hash,
@@ -39,8 +39,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?
     } else if torrent.announce.starts_with("http://") || torrent.announce.starts_with("https://") {
-        // HTTP tracker
-        tracker::get_peers(&torrent, &peer_id, 6881)?
+        // HTTP tracker (blocking, run in separate thread)
+        let torrent_clone = torrent.clone();
+        let peer_id_clone = peer_id.clone();
+        tokio::task::spawn_blocking(move || {
+            tracker::get_peers(&torrent_clone, &peer_id_clone, 6881)
+        })
+        .await
+        .map_err(|e| format!("Task join error: {}", e))??
     } else {
         eprintln!("Error: Unsupported tracker protocol");
         std::process::exit(1);
@@ -53,11 +59,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
     
-    // Convert peer_id string to [u8; 20]
+    // Convert peer_id string to [u8; 20] safely
     let peer_id_bytes: [u8; 20] = {
         let bytes = peer_id.as_bytes();
         let mut arr = [0u8; 20];
-        arr.copy_from_slice(&bytes[0..20]);
+        let len = bytes.len().min(20);
+        arr[..len].copy_from_slice(&bytes[..len]);
         arr
     };
     
@@ -69,9 +76,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         torrent.pieces.clone(),
     );
     
-    // Start manager in background
-    tokio::spawn(async move {
+    // Start manager and track completion
+    let manager_handle = tokio::spawn(async move {
         manager.run().await;
+        manager
     });
     
     // Connect to peers and start downloading
@@ -112,6 +120,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = task.await;
     }
     
-    println!("\nDownload complete!");
+    // Drop manager_tx to signal completion
+    drop(manager_tx);
+    
+    // Wait for manager and write file
+    if let Ok(manager) = manager_handle.await {
+        if manager.is_complete() {
+            let output_path = std::path::Path::new(&torrent.name);
+            match manager.write_to_file(output_path) {
+                Ok(_) => println!("\n✅ Download complete! File saved: {}", torrent.name),
+                Err(e) => eprintln!("\n❌ Failed to write file: {}", e),
+            }
+        } else {
+            eprintln!("\n⚠️  Download incomplete");
+        }
+    }
+    
     Ok(())
 }
