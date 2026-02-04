@@ -87,23 +87,27 @@ impl TorrentFile {
     /// let torrent = TorrentFile::from_file(PathBuf::from("example.torrent")).unwrap();
     /// println!("Tracker: {}", torrent.announce);
     /// ```
-    pub fn from_file(file_path: PathBuf) -> Result<Self, String> {
+    pub fn from_file(file_path: PathBuf) -> Result<Self, TorrentError> {
         // Step 1: Read raw bytes from the .torrent file
-        let file_bytes =
-            std::fs::read(file_path).map_err(|e| format!("Failed to read file: {}", e))?;
+        // Torrent files are bencode-encoded binary data
+        let file_bytes = std::fs::read(file_path)?;
 
         // Step 2: Parse the bencode data into a structured BencodeValue
-        let parsed_bencode = parse_bencode(&file_bytes)?;
+        // Bencode is the encoding format used by BitTorrent
+        let parsed_bencode = parse_bencode(&file_bytes)
+            .map_err(|e| TorrentError::BencodeParse(e))?;
 
         // Step 3: Verify the top-level structure is a dictionary
+        // All .torrent files must have a dictionary root
         let dict: &HashMap<String, BencodeValue> = match parsed_bencode.get_dict() {
             Some(d) => d,
-            None => return Err("Top-level bencode is not a dictionary".to_string()),
+            None => return Err(TorrentError::InvalidStructure("Top-level bencode is not a dictionary".into())),
         };
 
         // Step 4: Extract raw bytes of info dictionary for computing info_hash
         // The info_hash is SHA1(info_dict_bytes) and is used to identify the torrent
-        let info_bytes = extract_info_bytes(&file_bytes)?;
+        let info_bytes = extract_info_bytes(&file_bytes)
+            .map_err(|e| TorrentError::BencodeParse(e))?;
 
         // Step 5: Compute SHA1 hash of info dictionary bytes
         // This 20-byte hash uniquely identifies the torrent across the network
@@ -121,9 +125,8 @@ impl TorrentFile {
             let primary = if let Some(announce_value) = dict.get("announce") {
                 let announce_bytes = announce_value
                     .get_string()
-                    .ok_or("'announce' field is not a string")?;
-                let url = String::from_utf8(announce_bytes.to_vec())
-                    .map_err(|e| format!("Invalid tracker url encoding: {}", e))?;
+                    .ok_or_else(|| TorrentError::InvalidStructure("'announce' field is not a string".into()))?;
+                let url = String::from_utf8(announce_bytes.to_vec())?;
                 Some(url)
             } else {
                 None
@@ -152,7 +155,7 @@ impl TorrentFile {
             } else if let Some(first) = trackers.get(0) {
                 first.clone()
             } else {
-                return Err("Missing both 'announce' and 'announce-list' fields".to_string());
+                return Err(TorrentError::MissingField("Missing both 'announce' and 'announce-list' fields".into()));
             };
 
             (announce, trackers)
@@ -161,9 +164,9 @@ impl TorrentFile {
         // Step 7: Get the info dictionary containing file metadata
         let info_dict = dict
             .get("info")
-            .ok_or("No Info Dict Found")?
+            .ok_or_else(|| TorrentError::MissingField("No Info Dict Found".into()))?
             .get_dict()
-            .ok_or("Info key's value is not a dictionary")?;
+            .ok_or_else(|| TorrentError::InvalidStructure("Info key's value is not a dictionary".into()))?;
 
         // Step 8: Extract the torrent name
         // For single-file torrents: this is the filename
@@ -171,11 +174,10 @@ impl TorrentFile {
         let name: String = {
             let name_bytes = info_dict
                 .get("name")
-                .ok_or("Name filed's value not found ")?
+                .ok_or_else(|| TorrentError::MissingField("Name filed's value not found".into()))?
                 .get_string()
-                .ok_or("Name field's value is not a string")?;
-            String::from_utf8(name_bytes.to_vec())
-                .map_err(|e| format!("Invalid name string bytes for utf-8 encoding : {}", e))?
+                .ok_or_else(|| TorrentError::InvalidStructure("Name field's value is not a string".into()))?;
+            String::from_utf8(name_bytes.to_vec())?
         };
 
         // Step 9: Extract piece length
@@ -184,9 +186,9 @@ impl TorrentFile {
         let piece_length = {
             info_dict
                 .get("piece length")
-                .ok_or("Piece length key has no value data")?
+                .ok_or_else(|| TorrentError::MissingField("Piece length key has no value data".into()))?
                 .get_integer()
-                .ok_or("Piece length value is not an integer")?
+                .ok_or_else(|| TorrentError::InvalidStructure("Piece length value is not an integer".into()))?
         };
 
         // Step 10: Extract piece hashes
@@ -196,13 +198,13 @@ impl TorrentFile {
         let pieces: Vec<[u8; 20]> = {
             let hash_bytes = info_dict
                 .get("pieces")
-                .ok_or("Pieces key has no value data")?
+                .ok_or_else(|| TorrentError::MissingField("Pieces key has no value data".into()))?
                 .get_string()
-                .ok_or("Pieces value is not a string")?;
+                .ok_or_else(|| TorrentError::InvalidStructure("Pieces value is not a string".into()))?;
 
             // Validate that total length is a multiple of 20 bytes
             if hash_bytes.len() % 20 != 0 {
-                return Err("Each piece hash should be of 20 bytes each".to_string());
+                return Err(TorrentError::InvalidStructure("Each piece hash should be of 20 bytes each".into()));
             }
 
             // Split the byte string into individual 20-byte hash arrays
@@ -225,7 +227,7 @@ impl TorrentFile {
                 .get("length")
                 .unwrap()
                 .get_integer()
-                .ok_or("Length value is not an integer")?;
+                .ok_or_else(|| TorrentError::InvalidStructure("Length value is not an integer".into()))?;
 
             Ok(TorrentFile {
                 announce,
@@ -241,46 +243,48 @@ impl TorrentFile {
             // Multi-file torrent: extract the list of files
             let list = info_dict
                 .get("files")
-                .ok_or("Files key not found")?
+                .ok_or_else(|| TorrentError::MissingField("Files key not found".into()))?
                 .get_list()
-                .ok_or("Files value is not a list")?;
+                .ok_or_else(|| TorrentError::InvalidStructure("Files value is not a list".into()))?;
 
             // Parse each file entry in the files list
             let files: Vec<FileInfo> = list
                 .iter()
                 .map(|item| {
-                    let file_dict = item.get_dict().ok_or("File entry is not a dictionary")?;
+                    let file_dict = item.get_dict()
+                        .ok_or_else(|| TorrentError::InvalidStructure("File entry is not a dictionary".into()))?;
 
                     // Extract file length in bytes
                     let length = file_dict
                         .get("length")
-                        .ok_or("File missing length")?
+                        .ok_or_else(|| TorrentError::MissingField("File missing length".into()))?
                         .get_integer()
-                        .ok_or("File length is not an integer")?;
+                        .ok_or_else(|| TorrentError::InvalidStructure("File length is not an integer".into()))?;
 
                     // Extract file path as a list of path components
                     // e.g., ["subdir", "file.txt"] -> "subdir/file.txt"
                     let path_list = file_dict
                         .get("path")
-                        .ok_or("File missing path")?
+                        .ok_or_else(|| TorrentError::MissingField("File missing path".into()))?
                         .get_list()
-                        .ok_or("File path is not a list")?;
+                        .ok_or_else(|| TorrentError::InvalidStructure("File path is not a list".into()))?;
 
                     // Join path components into a PathBuf
                     let path: PathBuf = path_list
                         .iter()
                         .map(|p| {
-                            let bytes = p.get_string().ok_or("Path component is not a string")?;
+                            let bytes = p.get_string()
+                                .ok_or_else(|| TorrentError::InvalidStructure("Path component is not a string".into()))?;
                             String::from_utf8(bytes.to_vec())
-                                .map_err(|e| format!("Invalid path encoding: {}", e))
+                                .map_err(|e| TorrentError::InvalidEncoding(e))
                         })
-                        .collect::<Result<Vec<String>, String>>()?
+                        .collect::<Result<Vec<String>, TorrentError>>()?
                         .iter()
                         .collect();
 
                     Ok(FileInfo { length, path })
                 })
-                .collect::<Result<Vec<FileInfo>, String>>()?;
+                .collect::<Result<Vec<FileInfo>, TorrentError>>()?;
 
             Ok(TorrentFile {
                 announce,

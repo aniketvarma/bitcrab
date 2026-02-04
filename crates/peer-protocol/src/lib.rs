@@ -1,3 +1,8 @@
+//! # Peer Protocol Implementation
+//!
+//! Implements the BitTorrent peer wire protocol (BEP 3).
+//! Handles peer connections, message exchange, and piece downloading.
+
 use bytes::{Buf, BufMut, BytesMut};
 use futures::{SinkExt, StreamExt};
 use manager::{Bitfield, PeerToManagerMsg, PieceJob};
@@ -8,6 +13,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_util::codec::{Decoder, Encoder, Framed};
 
+/// Errors that can occur during peer communication
 #[derive(Error, Debug)]
 pub enum PeerError {
     #[error("IO error: {0}")]
@@ -35,6 +41,11 @@ pub enum PeerError {
 #[cfg(test)]
 mod tests;
 
+/// BitTorrent protocol handshake message.
+/// 
+/// The handshake is the first message sent when connecting to a peer.
+/// Format: <pstrlen><pstr><reserved><info_hash><peer_id>
+/// Total: 68 bytes (1 + 19 + 8 + 20 + 20)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handshake {
     lenpstr: u8,
@@ -65,14 +76,14 @@ impl Handshake {
         bytes
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, PeerError> {
         if bytes.len() != 68 {
-            return Err("Invalid handshake length".into());
+            return Err(PeerError::InvalidHandshake("Invalid handshake length".into()));
         }
 
         let pstrlen = bytes[0];
         if pstrlen != 19 {
-            return Err("Invalid protocol string length".into());
+            return Err(PeerError::InvalidHandshake("Invalid protocol string length".into()));
         }
 
         let mut pstr = [0u8; 19];
@@ -97,35 +108,42 @@ impl Handshake {
     }
 }
 
+/// Performs BitTorrent handshake with a peer.
+/// 
+/// # Handshake Process
+/// 1. Connect to peer via TCP
+/// 2. Send our handshake (68 bytes)
+/// 3. Receive peer's handshake (68 bytes)
+/// 4. Verify info_hash matches
+/// 
+/// # Arguments
+/// * `peer_addr` - Peer's IP:port
+/// * `info_hash` - Torrent identifier (must match)
+/// * `peer_id` - Our 20-byte client ID
+/// 
+/// # Returns
+/// Tuple of (TcpStream, peer's Handshake) on success
 pub async fn perform_handshake(
     peer_addr: &str,
     info_hash: &[u8; 20],
     peer_id: &[u8; 20],
-) -> Result<(TcpStream, Handshake), String> {
-    let mut stream = TcpStream::connect(peer_addr)
-        .await
-        .map_err(|e| e.to_string())?;
+) -> Result<(TcpStream, Handshake), PeerError> {
+    let mut stream = TcpStream::connect(peer_addr).await?;
 
     let my_handshake = Handshake::new(peer_id, info_hash);
 
     let handshake_bytes = my_handshake.into_bytes();
 
-    stream
-        .write_all(&handshake_bytes)
-        .await
-        .map_err(|e| e.to_string())?;
+    stream.write_all(&handshake_bytes).await?;
 
     let mut response_bytes = [0u8; 68];
 
-    stream
-        .read_exact(&mut response_bytes)
-        .await
-        .map_err(|e| e.to_string())?;
+    stream.read_exact(&mut response_bytes).await?;
 
     let peer_handshake = Handshake::from_bytes(&response_bytes)?;
 
     if info_hash != &peer_handshake.info_hash {
-        return Err("Info hash mismatch in handshake response".into());
+        return Err(PeerError::InfoHashMismatch);
     }
 
     Ok((stream, peer_handshake))
@@ -145,6 +163,22 @@ pub struct Piece {
     pub block: Vec<u8>,
 }
 
+/// BitTorrent peer wire protocol messages (BEP 3).
+/// 
+/// # Message Format
+/// Each message: <length><id><payload>
+/// - length: 4 bytes (u32 big-endian, includes id + payload)
+/// - id: 1 byte (message type 0-8)
+/// - payload: variable
+/// 
+/// # Message Types
+/// - Choke/Unchoke: Flow control (prevents download)
+/// - Interested/NotInterested: Download intent
+/// - Have: Announce piece completion
+/// - Bitfield: Announce all available pieces
+/// - Request: Request block download
+/// - Piece: Deliver block data
+/// - Cancel: Cancel pending request
 pub enum PeerMessage {
     KeepAlive,
     Choke,
@@ -158,6 +192,10 @@ pub enum PeerMessage {
     Cancel(Request),
 }
 
+/// Tracks state of connection with a peer.
+/// 
+/// Maintains both our state and the peer's state according
+/// to the BitTorrent protocol.
 pub struct PeerState {
     /// Our state with respect to the peer.
     pub am_choking: bool,
@@ -189,6 +227,9 @@ impl PeerState {
     }
 }
 
+/// Tokio codec for encoding/decoding BitTorrent peer messages.
+/// 
+/// Handles framing of variable-length messages over TCP stream.
 pub struct PeerCodec;
 
 impl Decoder for PeerCodec {
@@ -369,7 +410,7 @@ impl PeerConnection {
         info_hash: &[u8; 20],
         peer_id: &[u8; 20],
         num_pieces: usize,
-    ) -> Result<(Self, Handshake), String> {
+    ) -> Result<(Self, Handshake), PeerError> {
         // perform handshake
 
         let (stream, peer_handshake) = perform_handshake(peer_addr, info_hash, peer_id).await?;
@@ -389,7 +430,7 @@ impl PeerConnection {
         self.socket.send(msg).await
     }
 
-    pub async fn run(&mut self, manager_tx: mpsc::Sender<PeerToManagerMsg>) -> Result<(), String> {
+    pub async fn run(&mut self, manager_tx: mpsc::Sender<PeerToManagerMsg>) -> Result<(), PeerError> {
         // Wait for bitfield
         loop {
             match self.next().await {
@@ -398,15 +439,13 @@ impl PeerConnection {
                     break;
                 }
                 Some(Ok(_)) => continue,
-                Some(Err(e)) => return Err(format!("Socket error: {}", e)),
-                None => return Err("Connection closed".to_string()),
+                Some(Err(e)) => return Err(PeerError::Io(e)),
+                None => return Err(PeerError::ConnectionClosed),
             }
         }
 
         // Send interested message
-        self.send(PeerMessage::Interested)
-            .await
-            .map_err(|e| e.to_string())?;
+        self.send(PeerMessage::Interested).await?;
         self.state.am_interested = true;
 
         // Wait for unchoke
@@ -417,8 +456,8 @@ impl PeerConnection {
                     break;
                 }
                 Some(Ok(_)) => continue,
-                Some(Err(e)) => return Err(format!("Socket error: {}", e)),
-                None => return Err("Connection closed".to_string()),
+                Some(Err(e)) => return Err(PeerError::Io(e)),
+                None => return Err(PeerError::ConnectionClosed),
             }
         }
 
@@ -433,9 +472,10 @@ impl PeerConnection {
                     reply_channel: reply_tx,
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|_| PeerError::ConnectionClosed)?;
 
-            let job: Option<PieceJob> = reply_rx.await.map_err(|e| e.to_string())?;
+            let job: Option<PieceJob> = reply_rx.await
+                .map_err(|_| PeerError::ConnectionClosed)?;
 
             // If no job available, wait and try again
             let job = match job {
@@ -459,14 +499,14 @@ impl PeerConnection {
                     reply_channel: reply_tx,
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|_| PeerError::ConnectionClosed)?;
 
             // Wait for verification result
-            let _is_valid = reply_rx.await.map_err(|e| e.to_string())?;
+            let _is_valid = reply_rx.await.map_err(|_| PeerError::ConnectionClosed)?;
         }
     }
 
-    async fn download_piece(&mut self, job: &PieceJob) -> Result<Vec<u8>, String> {
+    async fn download_piece(&mut self, job: &PieceJob) -> Result<Vec<u8>, PeerError> {
         // Block size is typically 16KB (16384 bytes)
         const BLOCK_SIZE: u32 = 16384;
 
@@ -489,9 +529,7 @@ impl PeerConnection {
                 length: block_size,
             };
 
-            self.send(PeerMessage::Request(request))
-                .await
-                .map_err(|e| e.to_string())?;
+            self.send(PeerMessage::Request(request)).await?;
 
             // Wait for the peer to send us the block
             let block_data = self.wait_for_block(job.piece_index, offset).await?;
@@ -510,7 +548,7 @@ impl PeerConnection {
         &mut self,
         expected_index: u32,
         expected_offset: u32,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, PeerError> {
         loop {
             match self.next().await {
                 Some(Ok(PeerMessage::Piece(piece))) => {
@@ -522,11 +560,11 @@ impl PeerConnection {
                 }
                 Some(Ok(PeerMessage::Choke)) => {
                     self.state.peer_choking = true;
-                    return Err("Peer choked us".to_string());
+                    return Err(PeerError::PeerChoked);
                 }
                 Some(Ok(_)) => continue, // Ignore other messages
-                Some(Err(e)) => return Err(format!("Socket error: {}", e)),
-                None => return Err("Connection closed".to_string()),
+                Some(Err(e)) => return Err(PeerError::Io(e)),
+                None => return Err(PeerError::ConnectionClosed),
             }
         }
     }

@@ -1,9 +1,28 @@
+//! # BitCrab - BitTorrent Client
+//!
+//! A simple BitTorrent client that downloads files from peers.
+//! Supports both HTTP and UDP trackers.
+
 use bitcrab_torrent::TorrentFile;
 use manager::DownloadManager;
 use peer_protocol::PeerConnection;
 use std::env;
 use std::path::PathBuf;
 
+/// Main entry point for the BitCrab BitTorrent client.
+/// 
+/// # Usage
+/// ```bash
+/// bitcrab <torrent_file>
+/// ```
+///
+/// # Workflow
+/// 1. Parse the .torrent file to extract metadata
+/// 2. Contact tracker(s) to get peer list
+/// 3. Connect to multiple peers concurrently
+/// 4. Download pieces in parallel from peers
+/// 5. Verify each piece with SHA1 hash
+/// 6. Write completed file to disk
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
@@ -24,14 +43,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Piece length: {} bytes", torrent.piece_length);
     println!("Number of pieces: {}", torrent.pieces.len());
 
-    // Get peers from tracker
+    // Get peers from tracker with fallback support
+    // Try each tracker in announce-list until one succeeds
     let peer_id = tracker::generate_peer_id();
 
     let tracker_response = {
         let mut last_error = String::new();
         let mut found_peers = None;
 
-        // Try primary tracker first
+        // Build list of trackers to try (primary + fallbacks)
         let trackers_to_try = if torrent.announce_list.is_empty() {
             vec![torrent.announce.clone()]
         } else {
@@ -62,9 +82,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tracker::get_peers(&temp_torrent, &peer_id_clone, 6881)
                 })
                 .await
-                .map_err(|e| format!("Task join error: {}", e))?
+                .map_err(|e| tracker::TrackerError::ParseResponse(format!("Task join error: {}", e)))?
             } else {
-                Err(format!("Unsupported tracker protocol: {}", tracker_url))
+                Err(tracker::TrackerError::ParseResponse(format!("Unsupported tracker protocol: {}", tracker_url)))
             };
 
             match result {

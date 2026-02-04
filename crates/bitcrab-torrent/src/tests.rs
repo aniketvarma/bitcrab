@@ -70,7 +70,7 @@ fn test_missing_announce_field() {
 
     let result = TorrentFile::from_file(file.path().to_path_buf());
     assert!(result.is_err());
-    assert!(result.unwrap_err().contains("announce"));
+    assert!(matches!(result.unwrap_err(), TorrentError::MissingField(_)));
 }
 
 #[test]
@@ -90,14 +90,14 @@ fn test_invalid_pieces_length() {
 
     let result = TorrentFile::from_file(file.path().to_path_buf());
     assert!(result.is_err());
-    assert!(result.unwrap_err().contains("20 bytes"));
+    assert!(matches!(result.unwrap_err(), TorrentError::InvalidStructure(_)));
 }
 
 #[test]
 fn test_file_not_found() {
     let result = TorrentFile::from_file(PathBuf::from("nonexistent.torrent"));
     assert!(result.is_err());
-    assert!(result.unwrap_err().contains("Failed to read file"));
+    assert!(matches!(result.unwrap_err(), TorrentError::FileRead(_)));
 }
 
 #[test]
