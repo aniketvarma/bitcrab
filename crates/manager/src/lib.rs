@@ -3,6 +3,7 @@
 //! Coordinates piece distribution across multiple peer workers.
 //! Handles piece assignment, verification, timeout, and file writing.
 
+use bitcrab_torrent::FileInfo;
 use std::collections::HashMap;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
@@ -101,6 +102,12 @@ pub struct DownloadManager {
     piece_hashes: Vec<[u8; 20]>,
     /// Channel to receive messages from peers
     rx: mpsc::Receiver<PeerToManagerMsg>,
+    /// Output file name (or directory name for multi-file)
+    output_file_name: String,
+    /// File list for multi-file torrents (None for single-file)
+    file_info: Option<Vec<FileInfo>>,
+    /// Track if file was successfully written
+    file_write_success: bool,
 }
 
 impl DownloadManager {
@@ -109,6 +116,8 @@ impl DownloadManager {
         piece_length: u32,
         total_size: u64,
         piece_hashes: Vec<[u8; 20]>,
+        output_file_name: String,
+        file_info: Option<Vec<FileInfo>>,
     ) -> (Self, mpsc::Sender<PeerToManagerMsg>) {
         let pending_pieces: Vec<u32> = (0..total_pieces).collect();
         let (tx, rx) = mpsc::channel(100);
@@ -123,6 +132,9 @@ impl DownloadManager {
             piece_hashes,
             rx,
             pieces: HashMap::new(),
+            output_file_name,
+            file_info,
+            file_write_success: false,
         };
 
         (manager, tx)
@@ -150,7 +162,12 @@ impl DownloadManager {
                 Some(msg) = self.rx.recv() => {
                     match msg {
                         PeerToManagerMsg::RequestJob { bitfield, reply_channel } => {
-                            let job = self.assign_piece(&bitfield);
+                            // If download is complete, return None to signal workers to exit
+                            let job = if self.is_complete() {
+                                None
+                            } else {
+                                self.assign_piece(&bitfield)
+                            };
                             let _ = reply_channel.send(job);
                         }
 
@@ -158,9 +175,22 @@ impl DownloadManager {
                             let is_valid = self.verify_and_save_piece(piece_index, data);
                             let _ = reply_channel.send(is_valid);
 
-                            // Check if complete - but keep running for cleanup
+                            // Exit loop when download completes
                             if self.is_complete() {
                                 println!("\n✓ All pieces downloaded!");
+                                println!("Writing file to disk...");
+                                match self.write_to_file(std::path::Path::new(&self.output_file_name)) {
+                                    Ok(_) => {
+                                        self.file_write_success = true;
+                                        println!("✓ File saved: {}", self.output_file_name);
+                                    }
+                                    Err(e) => {
+                                        self.file_write_success = false;
+                                        eprintln!("❌ CRITICAL: Failed to write file: {}", e);
+                                        eprintln!("❌ Download completed but file could not be saved!");
+                                    }
+                                }
+                                break;
                             }
                         }
                     }
@@ -230,6 +260,43 @@ impl DownloadManager {
     /// # Returns
     /// true if piece is valid, false otherwise
     fn verify_and_save_piece(&mut self, piece_index: u32, data: Vec<u8>) -> bool {
+        // Skip if already completed (prevent duplicate counting)
+        if self.pieces.contains_key(&piece_index) {
+            return true;
+        }
+
+        // Validate piece index is within bounds
+        if piece_index as usize >= self.piece_hashes.len() {
+            eprintln!(
+                "Invalid piece index: {} (max: {})",
+                piece_index,
+                self.piece_hashes.len() - 1
+            );
+            return false;
+        }
+
+        // Calculate expected piece length for validation
+        let expected_length = if piece_index == self.total_pieces - 1 {
+            // Last piece may be smaller
+            let last_piece_size = self.total_size - (piece_index as u64 * self.piece_length as u64);
+            last_piece_size as usize
+        } else {
+            self.piece_length as usize
+        };
+
+        // Validate data length matches expected
+        if data.len() != expected_length {
+            eprintln!(
+                "Piece {} has wrong length: got {}, expected {}",
+                piece_index,
+                data.len(),
+                expected_length
+            );
+            self.in_progress.remove(&piece_index);
+            self.pending_pieces.push(piece_index);
+            return false;
+        }
+
         // Calculate hash of downloaded data
         use sha1::{Digest, Sha1};
         let mut hasher = Sha1::new();
@@ -264,31 +331,88 @@ impl DownloadManager {
         }
     }
 
-    /// Assembles downloaded pieces into complete file.
+    /// Assembles downloaded pieces into complete file or multi-file structure.
     ///
     /// # Process
-    /// 1. Create output file
-    /// 2. Write pieces in sequential order (0 to N-1)
-    /// 3. Verify all pieces are present
+    /// Single-file: Write all pieces sequentially to one file
+    /// Multi-file: Split pieces across files based on byte offsets, create directory structure
     ///
     /// Pieces are stored as HashMap during download,
-    /// then written in correct order to produce final file.
+    /// then written in correct order to produce final file(s).
     pub fn write_to_file(&self, file_path: &std::path::Path) -> Result<(), ManagerError> {
+        use std::io::Write;
+
+        // Check if this is a multi-file torrent
+        if let Some(files) = &self.file_info {
+            // Multi-file torrent: create directory and split pieces
+            self.write_multifile(file_path, files)?;
+        } else {
+            // Single-file torrent: write all pieces to one file
+            use std::fs::File;
+            let mut file = File::create(file_path)?;
+
+            for i in 0..self.total_pieces {
+                if let Some(piece_data) = self.pieces.get(&i) {
+                    file.write_all(piece_data)?;
+                } else {
+                    return Err(ManagerError::MissingPiece(i));
+                }
+            }
+
+            file.flush()?;
+        }
+
+        Ok(())
+    }
+
+    /// Writes multi-file torrent by splitting pieces across multiple files.
+    fn write_multifile(
+        &self,
+        base_dir: &std::path::Path,
+        files: &[FileInfo],
+    ) -> Result<(), ManagerError> {
+        use std::fs;
         use std::fs::File;
         use std::io::Write;
 
-        let mut file = File::create(file_path)?;
+        // Create base directory
+        fs::create_dir_all(base_dir)?;
 
-        // Write pieces in order
+        // Collect all piece data into one buffer
+        let mut all_data = Vec::new();
         for i in 0..self.total_pieces {
             if let Some(piece_data) = self.pieces.get(&i) {
-                file.write_all(piece_data)?;
+                all_data.extend_from_slice(piece_data);
             } else {
                 return Err(ManagerError::MissingPiece(i));
             }
         }
 
-        file.flush()?;
+        // Split data across files
+        let mut offset = 0usize;
+        for file_info in files {
+            let file_path = base_dir.join(&file_info.path);
+
+            // Create parent directories if needed
+            if let Some(parent) = file_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+
+            // Write this file's portion of data
+            let file_len = file_info.length as usize;
+            let end = offset + file_len;
+
+            if end > all_data.len() {
+                eprintln!("Warning: Not enough data for file {:?}", file_path);
+                break;
+            }
+
+            let mut file = File::create(&file_path)?;
+            file.write_all(&all_data[offset..end])?;
+            file.flush()?;
+
+            offset = end;
+        }
 
         Ok(())
     }
@@ -296,6 +420,11 @@ impl DownloadManager {
     /// Check if download is complete
     pub fn is_complete(&self) -> bool {
         self.completed == self.total_pieces
+    }
+
+    /// Check if file was successfully written to disk
+    pub fn file_written_successfully(&self) -> bool {
+        self.file_write_success
     }
 
     /// Requeue pieces that have been in progress too long (timeout)

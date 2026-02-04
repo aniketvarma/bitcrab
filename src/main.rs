@@ -103,6 +103,8 @@ async fn download_and_save(
         torrent.piece_length as u32,
         torrent.total_size() as u64,
         torrent.pieces.clone(),
+        torrent.name.clone(),
+        torrent.files.clone(),
     );
 
     // Start manager background task
@@ -142,23 +144,26 @@ async fn download_and_save(
         tasks.push(task);
     }
 
-    // Wait for all peer connections to complete
-    for task in tasks {
-        let _ = task.await;
-    }
-
-    // Signal manager that downloads are done
+    // Drop our copy of manager_tx so manager can exit when done
     drop(manager_tx);
 
-    // Write completed file to disk
-    if let Ok(manager) = manager_handle.await {
+    // Wait for manager to complete (don't wait for all peer tasks)
+    let manager_result = manager_handle.await;
+
+    // Abort remaining peer tasks since download is complete
+    for task in tasks {
+        task.abort();
+    }
+
+    // Check if download completed successfully
+    if let Ok(manager) = manager_result {
         if manager.is_complete() {
-            let output_path = std::path::Path::new(&torrent.name);
-            match manager.write_to_file(output_path) {
-                Ok(_) => println!("\n✅ Download complete! File saved: {}", torrent.name),
-                Err(e) => eprintln!("\n❌ Failed to write file: {}", e),
+            if manager.file_written_successfully() {
+                Ok(())
+            } else {
+                eprintln!("\n⚠️  Download completed but file write FAILED!");
+                Err("File could not be written to disk".into())
             }
-            Ok(())
         } else {
             eprintln!("\n⚠️  Download incomplete");
             Err("Download did not complete all pieces".into())
