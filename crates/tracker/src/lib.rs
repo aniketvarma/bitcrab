@@ -59,9 +59,6 @@ pub enum TrackerError {
 
     #[error("Background task failed: {0}")]
     TaskJoin(String),
-
-    #[error("No trackers available: {0}")]
-    NoTrackers(String),
 }
 
 /// Represents a peer in the BitTorrent swarm.

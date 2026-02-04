@@ -483,12 +483,12 @@ impl PeerConnection {
 
             let job: Option<PieceJob> = reply_rx.await.map_err(|_| PeerError::ConnectionClosed)?;
 
-            // If no job available, wait and try again
+            // If no job available, download is likely complete - exit gracefully
             let job = match job {
                 Some(j) => j,
                 None => {
-                    tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-                    continue;
+                    // No more pieces to download
+                    return Ok(());
                 }
             };
 
@@ -555,23 +555,32 @@ impl PeerConnection {
         expected_index: u32,
         expected_offset: u32,
     ) -> Result<Vec<u8>, PeerError> {
-        loop {
-            match self.next().await {
-                Some(Ok(PeerMessage::Piece(piece))) => {
-                    // Check if this is the block we requested
-                    if piece.index == expected_index && piece.begin == expected_offset {
-                        return Ok(piece.block);
+        // Add 30-second timeout to prevent infinite waiting
+        let timeout = tokio::time::Duration::from_secs(30);
+        let wait_future = async {
+            loop {
+                match self.next().await {
+                    Some(Ok(PeerMessage::Piece(piece))) => {
+                        // Check if this is the block we requested
+                        if piece.index == expected_index && piece.begin == expected_offset {
+                            return Ok(piece.block);
+                        }
+                        // Otherwise, ignore and keep waiting
                     }
-                    // Otherwise, ignore and keep waiting
+                    Some(Ok(PeerMessage::Choke)) => {
+                        self.state.peer_choking = true;
+                        return Err(PeerError::PeerChoked);
+                    }
+                    Some(Ok(_)) => continue, // Ignore other messages
+                    Some(Err(e)) => return Err(PeerError::Io(e)),
+                    None => return Err(PeerError::ConnectionClosed),
                 }
-                Some(Ok(PeerMessage::Choke)) => {
-                    self.state.peer_choking = true;
-                    return Err(PeerError::PeerChoked);
-                }
-                Some(Ok(_)) => continue, // Ignore other messages
-                Some(Err(e)) => return Err(PeerError::Io(e)),
-                None => return Err(PeerError::ConnectionClosed),
             }
+        };
+
+        match tokio::time::timeout(timeout, wait_future).await {
+            Ok(result) => result,
+            Err(_) => Err(PeerError::BlockTimeout),
         }
     }
 }

@@ -9,3 +9,4 @@ license = "MIT"
 tokio = { workspace = true }
 sha1 = { workspace = true }
 thiserror = { workspace = true }
+bitcrab-torrent = { path = "../bitcrab-torrent" }
