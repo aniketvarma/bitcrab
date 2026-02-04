@@ -234,18 +234,14 @@ pub fn parse_dict(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), 
     let mut dict: HashMap<String, BencodeValue> = HashMap::new();
 
     while data[pos] != b'e' {
-        let key: String;
-        let value: BencodeValue;
         let (key_value, new_pos) = parse_string(data, pos)?;
-        if let BencodeValue::String(v) = key_value {
-            key = String::from_utf8(v)
-                .map_err(|_| "Dict key must be a valid utf-8 string".to_string())?;
+        let key = if let BencodeValue::String(v) = key_value {
+            String::from_utf8(v).map_err(|_| "Dict key must be a valid utf-8 string".to_string())?
         } else {
             return Err("Dictionary key must be string".to_string());
-        }
+        };
 
-        let (val, latest_pos) = parse_bencode_recursive(data, new_pos)?;
-        value = val;
+        let (value, latest_pos) = parse_bencode_recursive(data, new_pos)?;
         dict.insert(key, value);
         pos = latest_pos;
     }

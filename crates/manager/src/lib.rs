@@ -24,7 +24,7 @@ pub const BLOCK_SIZE: u32 = 16 * 1024; // 16 KB
 mod tests;
 
 /// Represents which pieces a peer has available.
-/// 
+///
 /// Uses a compact bit representation where each bit indicates
 /// whether the peer has the piece at that index.
 #[derive(Debug, Clone)]
@@ -32,10 +32,10 @@ pub struct Bitfield(pub Vec<u8>);
 
 impl Bitfield {
     /// Checks if the peer has the specified piece.
-    /// 
+    ///
     /// # Arguments
     /// * `index` - Piece index to check
-    /// 
+    ///
     /// # Returns
     /// `true` if peer has the piece, `false` otherwise
     pub fn has_piece(&self, index: usize) -> bool {
@@ -75,7 +75,7 @@ pub enum PeerToManagerMsg {
 }
 
 /// Manages piece distribution across peer workers.
-/// 
+///
 /// Coordinates downloading by:
 /// - Assigning pieces to available peers based on their bitfield
 /// - Tracking in-progress pieces with timestamps for timeout detection
@@ -129,14 +129,14 @@ impl DownloadManager {
     }
 
     /// Main event loop for download management.
-    /// 
+    ///
     /// # Workflow
     /// 1. Listen for peer messages (job requests, piece submissions)
     /// 2. Assign pieces to peers based on their bitfield
     /// 3. Verify and save completed pieces
     /// 4. Check every 10 seconds for stale pieces (timeout)
     /// 5. Continue until all channels close
-    /// 
+    ///
     /// # Timeout Strategy
     /// tokio::select! checks:
     /// - Incoming messages from peers
@@ -182,13 +182,13 @@ impl DownloadManager {
     }
 
     /// Assigns a piece to a peer based on availability.
-    /// 
+    ///
     /// # Selection Algorithm
     /// 1. Find first pending piece that peer has (from bitfield)
     /// 2. Remove from pending queue
     /// 3. Add to in-progress with current timestamp
     /// 4. Calculate piece length (last piece may be smaller)
-    /// 
+    ///
     /// # Returns
     /// Some(PieceJob) if assignment successful, None if no suitable piece
     fn assign_piece(&mut self, bitfield: &Bitfield) -> Option<PieceJob> {
@@ -220,13 +220,13 @@ impl DownloadManager {
     }
 
     /// Verifies piece integrity and stores if valid.
-    /// 
+    ///
     /// # Verification Process
     /// 1. Calculate SHA1 hash of downloaded data
     /// 2. Compare with expected hash from .torrent
     /// 3. If match: save piece and increment counter
     /// 4. If mismatch: requeue piece for retry
-    /// 
+    ///
     /// # Returns
     /// true if piece is valid, false otherwise
     fn verify_and_save_piece(&mut self, piece_index: u32, data: Vec<u8>) -> bool {
@@ -265,12 +265,12 @@ impl DownloadManager {
     }
 
     /// Assembles downloaded pieces into complete file.
-    /// 
+    ///
     /// # Process
     /// 1. Create output file
     /// 2. Write pieces in sequential order (0 to N-1)
     /// 3. Verify all pieces are present
-    /// 
+    ///
     /// Pieces are stored as HashMap during download,
     /// then written in correct order to produce final file.
     pub fn write_to_file(&self, file_path: &std::path::Path) -> Result<(), ManagerError> {

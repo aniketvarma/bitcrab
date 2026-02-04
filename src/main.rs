@@ -10,7 +10,7 @@ use std::env;
 use std::path::PathBuf;
 
 /// Main entry point for the BitCrab BitTorrent client.
-/// 
+///
 /// # Usage
 /// ```bash
 /// bitcrab <torrent_file>
@@ -84,7 +84,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await
                 .map_err(|e| tracker::TrackerError::TaskJoin(e.to_string()))?
             } else {
-                Err(tracker::TrackerError::UnsupportedProtocol(tracker_url.clone()))
+                Err(tracker::TrackerError::UnsupportedProtocol(
+                    tracker_url.clone(),
+                ))
             };
 
             match result {
@@ -94,7 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     break;
                 }
                 Ok(_) => {
-                    last_error = format!("No peers returned");
+                    last_error = "No peers returned".to_string();
                     println!("✗ No peers available");
                 }
                 Err(e) => {
@@ -105,7 +107,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         found_peers.ok_or_else(|| {
-            tracker::TrackerError::TrackerFailure(format!("All trackers failed. Last error: {}", last_error))
+            tracker::TrackerError::TrackerFailure(format!(
+                "All trackers failed. Last error: {}",
+                last_error
+            ))
         })?
     };
 

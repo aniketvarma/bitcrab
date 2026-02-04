@@ -273,9 +273,9 @@ pub fn make_http_request(url: &str) -> Result<Vec<u8>, TrackerError> {
 /// - Bytes 4-5: Port number (big-endian)
 pub fn parse_tracker_response(bencode: &BencodeValue) -> Result<TrackerResponse, TrackerError> {
     // Tracker response must be a dictionary
-    let dict = bencode
-        .get_dict()
-        .ok_or_else(|| TrackerError::ParseResponse("Tracker response must be a dictionary".into()))?;
+    let dict = bencode.get_dict().ok_or_else(|| {
+        TrackerError::ParseResponse("Tracker response must be a dictionary".into())
+    })?;
 
     // Check for failure response first
     // Trackers return "failure reason" key when request is rejected
@@ -302,7 +302,9 @@ pub fn parse_tracker_response(bencode: &BencodeValue) -> Result<TrackerResponse,
 
     // Validate peer list length (must be multiple of 6)
     if peers_bytes.len() % 6 != 0 {
-        return Err(TrackerError::InvalidPeerData("Invalid peers binary string length".into()));
+        return Err(TrackerError::InvalidPeerData(
+            "Invalid peers binary string length".into(),
+        ));
     }
 
     // Parse each 6-byte chunk into a Peer struct
@@ -366,8 +368,7 @@ pub fn get_peers(
     let response_bytes = make_http_request(&tracker_url)?;
 
     // Step 3: Parse bencode response
-    let parsed_bencode = parse_bencode(&response_bytes)
-        .map_err(|e| TrackerError::ParseResponse(e))?;
+    let parsed_bencode = parse_bencode(&response_bytes).map_err(TrackerError::ParseResponse)?;
 
     // Step 4: Extract tracker response data
     let parsed_tracker_response = parse_tracker_response(&parsed_bencode)?;
@@ -376,27 +377,27 @@ pub fn get_peers(
 }
 
 /// Contact UDP tracker for peer list (BEP 15).
-/// 
+///
 /// # UDP Tracker Protocol
 /// 1. Send connect request with magic constant
 /// 2. Receive connection_id
 /// 3. Send announce with connection_id
 /// 4. Receive peer list
-/// 
+///
 /// # Security
 /// - Validates transaction IDs to prevent spoofing
 /// - Uses recv_from to verify source address
 /// - Checks response lengths before parsing
-/// 
+///
 /// # Arguments
 /// * `tracker_url` - udp://tracker:port/announce
 /// * `info_hash` - 20-byte torrent identifier
 /// * `peer_id` - 20-byte client identifier
 /// * `port` - Client listening port
 /// * `left` - Bytes remaining to download
-/// 
+///
 /// # Returns
-/// 
+///
 /// * `Ok(TrackerResponse)` - Contains peer list and re-announce interval
 /// * `Err(TrackerError)` - Error if connection, validation, or parsing fails
 pub async fn get_peers_udp(
@@ -446,12 +447,12 @@ pub async fn get_peers_udp(
 }
 
 /// Step 1 of UDP tracker protocol: Send connect request.
-/// 
+///
 /// # Request Format (16 bytes)
 /// - 0-7: Protocol ID (magic constant 0x41727101980)
 /// - 8-11: Action (0 for connect)
 /// - 12-15: Transaction ID (random, for validation)
-/// 
+///
 /// # Response Format (16 bytes)
 /// - 0-3: Action (0)
 /// - 4-7: Transaction ID (must match request)
@@ -514,7 +515,7 @@ async fn send_connect_request(socket: &UdpSocket, tracker_addr: &str) -> Result<
 }
 
 /// Step 2 of UDP tracker protocol: Send announce request.
-/// 
+///
 /// # Request Format (98 bytes)
 /// - 0-7: Connection ID (from connect response)
 /// - 8-11: Action (1 for announce)
@@ -529,7 +530,7 @@ async fn send_connect_request(socket: &UdpSocket, tracker_addr: &str) -> Result<
 /// - 88-91: Key (random)
 /// - 92-95: Num want (-1 for default)
 /// - 96-97: Port (2 bytes)
-/// 
+///
 /// # Response Format (20+ bytes)
 /// - 0-3: Action (1 for announce, 3 for error)
 /// - 4-7: Transaction ID (must match request)
@@ -537,6 +538,7 @@ async fn send_connect_request(socket: &UdpSocket, tracker_addr: &str) -> Result<
 /// - 12-15: Leechers count
 /// - 16-19: Seeders count
 /// - 20+: Peer list (6 bytes per peer: 4 IP + 2 port)
+#[allow(clippy::too_many_arguments)]
 async fn send_announce_request(
     socket: &UdpSocket,
     tracker_addr: &str,
@@ -640,7 +642,9 @@ async fn send_announce_request(
     }
 
     if peers.is_empty() {
-        return Err(TrackerError::InvalidPeerData("No peers returned from tracker".into()));
+        return Err(TrackerError::InvalidPeerData(
+            "No peers returned from tracker".into(),
+        ));
     }
 
     Ok(peers)

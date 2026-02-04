@@ -90,7 +90,10 @@ fn test_invalid_pieces_length() {
 
     let result = TorrentFile::from_file(file.path().to_path_buf());
     assert!(result.is_err());
-    assert!(matches!(result.unwrap_err(), TorrentError::InvalidStructure(_)));
+    assert!(matches!(
+        result.unwrap_err(),
+        TorrentError::InvalidStructure(_)
+    ));
 }
 
 #[test]
