@@ -106,10 +106,9 @@ impl DownloadManager {
                             let is_valid = self.verify_and_save_piece(piece_index, data);
                             let _ = reply_channel.send(is_valid);
                             
-                            // Check if complete
+                            // Check if complete - but keep running for cleanup
                             if self.is_complete() {
                                 println!("\n✓ All pieces downloaded!");
-                                return;
                             }
                         }
                     }
@@ -117,7 +116,14 @@ impl DownloadManager {
                 
                 _ = requeue_interval.tick() => {
                     // Requeue stale pieces every 10 seconds
-                    self.requeue_stale_pieces(30);
+                    if !self.is_complete() {
+                        self.requeue_stale_pieces(30);
+                    }
+                }
+                
+                else => {
+                    // All channels closed, exit
+                    break;
                 }
             }
         }
