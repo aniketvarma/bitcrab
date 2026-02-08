@@ -46,14 +46,15 @@ fn load_torrent(path: PathBuf) -> Result<TorrentFile, Box<dyn std::error::Error>
 ///
 /// # Arguments
 /// * `torrent` - Torrent file with tracker URLs
+/// * `peer_id` - Client's unique identifier (must be same for tracker and peers)
 ///
 /// # Returns
 /// * `Ok(peers)` - Vector of peer addresses
 /// * `Err(...)` - If all trackers fail or no peers available
 async fn get_peers_from_tracker(
     torrent: &TorrentFile,
+    peer_id: &str,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let peer_id = tracker::generate_peer_id();
     println!("\nContacting trackers...");
 
     let tracker_response = tracker::get_peers_with_fallback(torrent, &peer_id, 6881).await?;
@@ -80,6 +81,7 @@ async fn get_peers_from_tracker(
 /// # Arguments
 /// * `torrent` - Torrent metadata (info hash, piece hashes, file info, etc.)
 /// * `peer_addresses` - List of peer addresses to connect to
+/// * `peer_id` - Client's unique identifier (must be same for tracker and peers)
 ///
 /// # Returns
 /// * `Ok(())` - If download completes successfully and file(s) written
@@ -87,9 +89,9 @@ async fn get_peers_from_tracker(
 async fn download_and_save(
     torrent: &TorrentFile,
     peer_addresses: Vec<String>,
+    peer_id: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Convert peer_id to bytes (required by peer protocol)
-    let peer_id = tracker::generate_peer_id();
     let peer_id_bytes: [u8; 20] = {
         let bytes = peer_id.as_bytes();
         let mut arr = [0u8; 20];
@@ -201,11 +203,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Step 1: Load torrent
     let torrent = load_torrent(torrent_path)?;
 
-    // Step 2: Get peers from tracker(s)
-    let peers = get_peers_from_tracker(&torrent).await?;
+    // Step 2: Generate peer_id once (used by both tracker and peers)
+    let peer_id = tracker::generate_peer_id();
 
-    // Step 3: Download and save
-    download_and_save(&torrent, peers).await?;
+    // Step 3: Get peers from tracker(s)
+    let peers = get_peers_from_tracker(&torrent, &peer_id).await?;
+
+    // Step 4: Download and save
+    download_and_save(&torrent, peers, &peer_id).await?;
 
     Ok(())
 }
