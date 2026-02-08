@@ -134,7 +134,8 @@ async fn download_and_save(
         let task = tokio::spawn(async move {
             let span = info_span!("peer", addr = %peer_addr);
             async {
-                match PeerConnection::connect(&peer_addr, &info_hash, &peer_id_clone, num_pieces).await
+                match PeerConnection::connect(&peer_addr, &info_hash, &peer_id_clone, num_pieces)
+                    .await
                 {
                     Ok((mut conn, _handshake)) => {
                         info!("Connected");

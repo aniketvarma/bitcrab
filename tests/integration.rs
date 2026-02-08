@@ -44,7 +44,9 @@ const SINTEL_TORRENT_URL: &str = "https://webtorrent.io/torrents/sintel.torrent"
 /// Download a `.torrent` metadata file from `url` into `dir`.
 /// Returns the local path to the saved file.
 async fn fetch_torrent(url: &str, dir: &std::path::Path) -> PathBuf {
-    let resp = reqwest::get(url).await.expect("HTTP GET for .torrent failed");
+    let resp = reqwest::get(url)
+        .await
+        .expect("HTTP GET for .torrent failed");
     assert!(
         resp.status().is_success(),
         "Non-200 status fetching torrent: {}",
@@ -88,7 +90,8 @@ async fn test_parse_real_torrent_file() {
     assert_eq!(torrent.info_hash.len(), 20, "info_hash must be 20 bytes");
 
     // Pieces should cover the file length
-    let expected_pieces = (torrent.total_size() as f64 / torrent.piece_length as f64).ceil() as usize;
+    let expected_pieces =
+        (torrent.total_size() as f64 / torrent.piece_length as f64).ceil() as usize;
     assert_eq!(
         torrent.pieces.len(),
         expected_pieces,
@@ -290,8 +293,8 @@ async fn test_download_public_domain_torrent() {
 
     // For single-file torrents, verify the on-disk size matches metadata
     if torrent.files.is_none() {
-        let meta = std::fs::metadata(&output_path)
-            .expect("should be able to stat the downloaded file");
+        let meta =
+            std::fs::metadata(&output_path).expect("should be able to stat the downloaded file");
         assert_eq!(
             meta.len(),
             torrent.total_size() as u64,

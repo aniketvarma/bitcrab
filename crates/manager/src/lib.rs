@@ -410,15 +410,15 @@ impl DownloadManager {
             let end = offset + file_len;
 
             if end > all_data.len() {
-                 return Err(ManagerError::FileCreate(std::io::Error::new(
-        std::io::ErrorKind::UnexpectedEof,
-        format!(
-            "Insufficient data for file {:?}: need {} bytes but only {} available",
-            file_path,
-            file_len,
-            all_data.len() - offset
-        ),
-    )));
+                return Err(ManagerError::FileCreate(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "Insufficient data for file {:?}: need {} bytes but only {} available",
+                        file_path,
+                        file_len,
+                        all_data.len() - offset
+                    ),
+                )));
             }
 
             let mut file = File::create(&file_path)?;

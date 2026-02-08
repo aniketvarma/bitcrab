@@ -678,22 +678,22 @@ impl AnnounceRequest {
 
     /// Convert to byte slice for sending.
     fn as_bytes(&self) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(98);
-    buf.extend_from_slice(&self.connection_id);
-    buf.extend_from_slice(&self.action);
-    buf.extend_from_slice(&self.transaction_id);
-    buf.extend_from_slice(&self.info_hash);
-    buf.extend_from_slice(&self.peer_id);
-    buf.extend_from_slice(&self.downloaded);
-    buf.extend_from_slice(&self.left);
-    buf.extend_from_slice(&self.uploaded);
-    buf.extend_from_slice(&self.event);
-    buf.extend_from_slice(&self.ip_address);
-    buf.extend_from_slice(&self.key);
-    buf.extend_from_slice(&self.num_want);
-    buf.extend_from_slice(&self.port);
-    buf
-}
+        let mut buf = Vec::with_capacity(98);
+        buf.extend_from_slice(&self.connection_id);
+        buf.extend_from_slice(&self.action);
+        buf.extend_from_slice(&self.transaction_id);
+        buf.extend_from_slice(&self.info_hash);
+        buf.extend_from_slice(&self.peer_id);
+        buf.extend_from_slice(&self.downloaded);
+        buf.extend_from_slice(&self.left);
+        buf.extend_from_slice(&self.uploaded);
+        buf.extend_from_slice(&self.event);
+        buf.extend_from_slice(&self.ip_address);
+        buf.extend_from_slice(&self.key);
+        buf.extend_from_slice(&self.num_want);
+        buf.extend_from_slice(&self.port);
+        buf
+    }
 }
 
 /// Step 2 of UDP tracker protocol: Send announce request.
