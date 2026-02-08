@@ -13,7 +13,8 @@
 - 🔄 Automatic piece distribution across peer workers
 - ⏱️ Timeout detection and piece requeuing
 - 💾 Write completed downloads to disk
-- 🔒 Security validations (transaction IDs, response validation)
+- � Multi-file torrent support with directory structure creation
+- �🔒 Security validations (transaction IDs, response validation)
 - 🎯 Detailed error reporting for debugging tracker/protocol issues
 
 ## 🚀 Quick Start
@@ -64,8 +65,13 @@ bitcrab/
 4. **Piece assignment**: Manager distributes pieces to available peers based on their bitfield
 5. **Download blocks**: Each peer downloads pieces block-by-block (16KB blocks)
 6. **Verify pieces**: SHA1 hash validation for each completed piece
-7. **Retry mechanism**: Automatic timeout detection and piece requeuing
-8. **Write to disk**: Save completed file when all pieces downloaded and verified
+   - Piece index bounds checking to prevent malicious data
+   - Data length validation before hashing
+   - Invalid pieces automatically requeued
+7. **Retry mechanism**: Automatic timeout detection and piece requeuing (30-second timeout per block)
+8. **Write to disk**: Save completed file(s) when all pieces downloaded and verified
+   - Single-file: writes all pieces to one file
+   - Multi-file: creates directory structure and splits pieces across files
 
 ## 🧪 Testing Strategy
 
@@ -105,7 +111,10 @@ Implements core features from:
   - Transaction ID verification to prevent spoofing
   - Response length validation before parsing
   - SHA1 hash verification for all downloaded pieces
-  - Timeout handling for stalled downloads
+  - Piece index bounds checking to prevent out-of-bounds access
+  - Piece data length validation before hashing
+  - Timeout handling for stalled downloads (30s per block, 10s requeue check)
+  - Automatic abort of peer connections when download completes
 
 
 ## 📝 License

@@ -30,6 +30,7 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::net::UdpSocket;
+use tracing::{info, warn};
 
 #[derive(Error, Debug)]
 pub enum TrackerError {
@@ -408,22 +409,22 @@ pub async fn get_peers_with_fallback(
     let mut last_error = String::from("No trackers available");
 
     for tracker_url in &trackers {
-        println!("Trying tracker: {}", tracker_url);
+        info!(tracker = %tracker_url, "Trying tracker");
 
         let result = try_single_tracker(tracker_url, torrent_metadata, peer_id, port).await;
 
         match result {
             Ok(response) if !response.peers().is_empty() => {
-                println!("✓ Found {} peers", response.peers().len());
+                info!(peer_count = response.peers().len(), "Found peers");
                 return Ok(response);
             }
             Ok(_) => {
                 last_error = "No peers returned".to_string();
-                println!("✗ No peers available");
+                warn!(tracker = %tracker_url, "No peers available");
             }
             Err(e) => {
                 last_error = e.to_string();
-                println!("✗ Error: {}", e);
+                warn!(tracker = %tracker_url, error = %e, "Tracker failed");
             }
         }
     }
@@ -625,7 +626,7 @@ async fn send_connect_request(socket: &UdpSocket, tracker_addr: &str) -> Result<
 }
 
 /// UDP announce request packet (98 bytes, network byte order).
-#[repr(C)]
+
 struct AnnounceRequest {
     connection_id: [u8; 8],  // 0-7: Connection ID
     action: [u8; 4],         // 8-11: Action (1 for announce)
@@ -676,13 +677,22 @@ impl AnnounceRequest {
     }
 
     /// Convert to byte slice for sending.
-    fn as_bytes(&self) -> &[u8] {
-        unsafe {
-            std::slice::from_raw_parts(
-                self as *const Self as *const u8,
-                std::mem::size_of::<Self>(),
-            )
-        }
+    fn as_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(98);
+        buf.extend_from_slice(&self.connection_id);
+        buf.extend_from_slice(&self.action);
+        buf.extend_from_slice(&self.transaction_id);
+        buf.extend_from_slice(&self.info_hash);
+        buf.extend_from_slice(&self.peer_id);
+        buf.extend_from_slice(&self.downloaded);
+        buf.extend_from_slice(&self.left);
+        buf.extend_from_slice(&self.uploaded);
+        buf.extend_from_slice(&self.event);
+        buf.extend_from_slice(&self.ip_address);
+        buf.extend_from_slice(&self.key);
+        buf.extend_from_slice(&self.num_want);
+        buf.extend_from_slice(&self.port);
+        buf
     }
 }
 
@@ -729,7 +739,7 @@ async fn send_announce_request(
     );
 
     // Send announce request
-    socket.send_to(request.as_bytes(), tracker_addr).await?;
+    socket.send_to(&request.as_bytes(), tracker_addr).await?;
 
     // Receive response with timeout
     let mut response = vec![0u8; 2048];

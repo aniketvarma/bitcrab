@@ -5,8 +5,10 @@
 
 use bitcrab_torrent::FileInfo;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
+use tracing::{debug, error, info, warn};
 
 /// Errors that can occur during download management
 #[derive(Error, Debug)]
@@ -102,8 +104,8 @@ pub struct DownloadManager {
     piece_hashes: Vec<[u8; 20]>,
     /// Channel to receive messages from peers
     rx: mpsc::Receiver<PeerToManagerMsg>,
-    /// Output file name (or directory name for multi-file)
-    output_file_name: String,
+    /// Output file path (or directory path for multi-file)
+    output_path: PathBuf,
     /// File list for multi-file torrents (None for single-file)
     file_info: Option<Vec<FileInfo>>,
     /// Track if file was successfully written
@@ -116,7 +118,7 @@ impl DownloadManager {
         piece_length: u32,
         total_size: u64,
         piece_hashes: Vec<[u8; 20]>,
-        output_file_name: String,
+        output_path: PathBuf,
         file_info: Option<Vec<FileInfo>>,
     ) -> (Self, mpsc::Sender<PeerToManagerMsg>) {
         let pending_pieces: Vec<u32> = (0..total_pieces).collect();
@@ -132,7 +134,7 @@ impl DownloadManager {
             piece_hashes,
             rx,
             pieces: HashMap::new(),
-            output_file_name,
+            output_path,
             file_info,
             file_write_success: false,
         };
@@ -145,15 +147,16 @@ impl DownloadManager {
     /// # Workflow
     /// 1. Listen for peer messages (job requests, piece submissions)
     /// 2. Assign pieces to peers based on their bitfield
-    /// 3. Verify and save completed pieces
+    /// 3. Verify and save completed pieces (with bounds and length validation)
     /// 4. Check every 10 seconds for stale pieces (timeout)
-    /// 5. Continue until all channels close
+    /// 5. Write file(s) to disk when complete and exit loop
+    /// 6. Return None for job requests after completion to signal peer exit
     ///
     /// # Timeout Strategy
     /// tokio::select! checks:
     /// - Incoming messages from peers
-    /// - 10-second interval timer for requeue checks
-    /// - Channel closure (all peers disconnected)
+    /// - 10-second interval timer for requeue checks (30s timeout per piece)
+    /// - Exits when download completes and file written
     pub async fn run(&mut self) {
         let mut requeue_interval = tokio::time::interval(std::time::Duration::from_secs(10));
 
@@ -177,17 +180,16 @@ impl DownloadManager {
 
                             // Exit loop when download completes
                             if self.is_complete() {
-                                println!("\n✓ All pieces downloaded!");
-                                println!("Writing file to disk...");
-                                match self.write_to_file(std::path::Path::new(&self.output_file_name)) {
+                                info!("All pieces downloaded");
+                                info!("Writing file to disk");
+                                match self.write_to_file(&self.output_path) {
                                     Ok(_) => {
                                         self.file_write_success = true;
-                                        println!("✓ File saved: {}", self.output_file_name);
+                                        info!(path = %self.output_path.display(), "File saved");
                                     }
                                     Err(e) => {
                                         self.file_write_success = false;
-                                        eprintln!("❌ CRITICAL: Failed to write file: {}", e);
-                                        eprintln!("❌ Download completed but file could not be saved!");
+                                        error!(error = %e, "Failed to write file");
                                     }
                                 }
                                 break;
@@ -252,10 +254,13 @@ impl DownloadManager {
     /// Verifies piece integrity and stores if valid.
     ///
     /// # Verification Process
-    /// 1. Calculate SHA1 hash of downloaded data
-    /// 2. Compare with expected hash from .torrent
-    /// 3. If match: save piece and increment counter
-    /// 4. If mismatch: requeue piece for retry
+    /// 1. Check if piece already completed (prevent duplicates)
+    /// 2. Validate piece index is within bounds (security check)
+    /// 3. Validate data length matches expected piece length
+    /// 4. Calculate SHA1 hash of downloaded data
+    /// 5. Compare with expected hash from .torrent
+    /// 6. If match: save piece and increment counter
+    /// 7. If mismatch: requeue piece for retry
     ///
     /// # Returns
     /// true if piece is valid, false otherwise
@@ -267,10 +272,10 @@ impl DownloadManager {
 
         // Validate piece index is within bounds
         if piece_index as usize >= self.piece_hashes.len() {
-            eprintln!(
-                "Invalid piece index: {} (max: {})",
+            warn!(
                 piece_index,
-                self.piece_hashes.len() - 1
+                max = self.piece_hashes.len() - 1,
+                "Invalid piece index"
             );
             return false;
         }
@@ -286,11 +291,11 @@ impl DownloadManager {
 
         // Validate data length matches expected
         if data.len() != expected_length {
-            eprintln!(
-                "Piece {} has wrong length: got {}, expected {}",
+            warn!(
                 piece_index,
-                data.len(),
-                expected_length
+                got = data.len(),
+                expected = expected_length,
+                "Piece has wrong length"
             );
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);
@@ -314,9 +319,11 @@ impl DownloadManager {
             // Save piece data
             self.pieces.insert(piece_index, data);
 
-            println!(
-                "Piece {} verified! ({}/{})",
-                piece_index, self.completed, self.total_pieces
+            info!(
+                piece_index,
+                completed = self.completed,
+                total = self.total_pieces,
+                "Piece verified"
             );
 
             true
@@ -325,7 +332,7 @@ impl DownloadManager {
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);
 
-            eprintln!("Piece {} failed verification", piece_index);
+            warn!(piece_index, "Piece failed verification");
 
             false
         }
@@ -403,8 +410,15 @@ impl DownloadManager {
             let end = offset + file_len;
 
             if end > all_data.len() {
-                eprintln!("Warning: Not enough data for file {:?}", file_path);
-                break;
+                return Err(ManagerError::FileCreate(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "Insufficient data for file {:?}: need {} bytes but only {} available",
+                        file_path,
+                        file_len,
+                        all_data.len() - offset
+                    ),
+                )));
             }
 
             let mut file = File::create(&file_path)?;
@@ -442,7 +456,7 @@ impl DownloadManager {
         for piece_index in stale {
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);
-            eprintln!("Piece {} timed out, requeuing", piece_index);
+            debug!(piece_index, "Piece timed out, requeuing");
         }
     }
 }
