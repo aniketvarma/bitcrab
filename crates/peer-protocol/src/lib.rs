@@ -5,7 +5,7 @@
 
 use bytes::{Buf, BufMut, BytesMut};
 use futures::{SinkExt, StreamExt};
-use manager::{Bitfield, PeerToManagerMsg, PieceJob};
+use manager::{Bitfield, PeerToManagerMsg, PieceJob, BLOCK_SIZE};
 use std::io;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -513,9 +513,6 @@ impl PeerConnection {
     }
 
     async fn download_piece(&mut self, job: &PieceJob) -> Result<Vec<u8>, PeerError> {
-        // Block size is typically 16KB (16384 bytes)
-        const BLOCK_SIZE: u32 = 16384;
-
         // Buffer to collect all blocks
         let mut piece_data = Vec::with_capacity(job.piece_length as usize);
 
