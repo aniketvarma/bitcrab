@@ -12,6 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_util::codec::{Decoder, Encoder, Framed};
+use tracing::{debug, instrument, warn};
 
 /// Errors that can occur during peer communication
 #[derive(Error, Debug)]
@@ -127,6 +128,7 @@ impl Handshake {
 ///
 /// # Returns
 /// Tuple of (TcpStream, peer's Handshake) on success
+#[instrument(skip(info_hash, peer_id), fields(addr = %peer_addr))]
 pub async fn perform_handshake(
     peer_addr: &str,
     info_hash: &[u8; 20],
@@ -434,6 +436,7 @@ impl PeerConnection {
         self.socket.send(msg).await
     }
 
+    #[instrument(skip(self, manager_tx))]
     pub async fn run(
         &mut self,
         manager_tx: mpsc::Sender<PeerToManagerMsg>,
@@ -443,6 +446,7 @@ impl PeerConnection {
             match self.next().await {
                 Some(Ok(PeerMessage::Bitfield(bits))) => {
                     self.state.bitfield = Bitfield(bits);
+                    debug!("Received bitfield");
                     break;
                 }
                 Some(Ok(_)) => continue,
@@ -454,12 +458,14 @@ impl PeerConnection {
         // Send interested message
         self.send(PeerMessage::Interested).await?;
         self.state.am_interested = true;
+        debug!("Sent Interested");
 
         // Wait for unchoke
         loop {
             match self.next().await {
                 Some(Ok(PeerMessage::Unchoke)) => {
                     self.state.peer_choking = false;
+                    debug!("Peer unchoked us");
                     break;
                 }
                 Some(Ok(_)) => continue,
@@ -566,6 +572,7 @@ impl PeerConnection {
                     }
                     Some(Ok(PeerMessage::Choke)) => {
                         self.state.peer_choking = true;
+                        warn!("Peer choked us mid-download");
                         return Err(PeerError::PeerChoked);
                     }
                     Some(Ok(_)) => continue, // Ignore other messages

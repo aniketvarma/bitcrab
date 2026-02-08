@@ -52,7 +52,7 @@ fn test_piece_job_creation() {
 fn test_download_manager_creation() {
     let pieces: Vec<[u8; 20]> = vec![[0u8; 20], [1u8; 20], [2u8; 20]];
     let (manager, _tx) =
-        DownloadManager::new(3, 16384, 49152, pieces, "test.dat".to_string(), None);
+        DownloadManager::new(3, 16384, 49152, pieces, "test.dat".into(), None);
 
     assert_eq!(manager.total_pieces, 3);
     assert_eq!(manager.completed, 0);
@@ -63,7 +63,7 @@ fn test_download_manager_creation() {
 fn test_download_manager_completion() {
     let pieces: Vec<[u8; 20]> = vec![[0u8; 20]];
     let (mut manager, _tx) =
-        DownloadManager::new(1, 16384, 16384, pieces, "test.dat".to_string(), None);
+        DownloadManager::new(1, 16384, 16384, pieces, "test.dat".into(), None);
 
     assert!(!manager.is_complete());
 
@@ -75,7 +75,7 @@ fn test_download_manager_completion() {
 #[test]
 fn test_write_to_file_empty() {
     let pieces: Vec<[u8; 20]> = vec![];
-    let (manager, _tx) = DownloadManager::new(0, 16384, 0, pieces, "test.dat".to_string(), None);
+    let (manager, _tx) = DownloadManager::new(0, 16384, 0, pieces, "test.dat".into(), None);
 
     let temp_path = std::path::Path::new("test_empty.tmp");
     let result = manager.write_to_file(temp_path);

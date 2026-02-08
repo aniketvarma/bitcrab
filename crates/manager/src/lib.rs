@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
+use tracing::{debug, error, info, warn};
 
 /// Errors that can occur during download management
 #[derive(Error, Debug)]
@@ -179,17 +180,16 @@ impl DownloadManager {
 
                             // Exit loop when download completes
                             if self.is_complete() {
-                                println!("\n✓ All pieces downloaded!");
-                                println!("Writing file to disk...");
+                                info!("All pieces downloaded");
+                                info!("Writing file to disk");
                                 match self.write_to_file(&self.output_path) {
                                     Ok(_) => {
                                         self.file_write_success = true;
-                                        println!("✓ File saved: {}", self.output_path.display());
+                                        info!(path = %self.output_path.display(), "File saved");
                                     }
                                     Err(e) => {
                                         self.file_write_success = false;
-                                        eprintln!("❌ CRITICAL: Failed to write file: {}", e);
-                                        eprintln!("❌ Download completed but file could not be saved!");
+                                        error!(error = %e, "Failed to write file");
                                     }
                                 }
                                 break;
@@ -272,10 +272,10 @@ impl DownloadManager {
 
         // Validate piece index is within bounds
         if piece_index as usize >= self.piece_hashes.len() {
-            eprintln!(
-                "Invalid piece index: {} (max: {})",
+            warn!(
                 piece_index,
-                self.piece_hashes.len() - 1
+                max = self.piece_hashes.len() - 1,
+                "Invalid piece index"
             );
             return false;
         }
@@ -291,11 +291,11 @@ impl DownloadManager {
 
         // Validate data length matches expected
         if data.len() != expected_length {
-            eprintln!(
-                "Piece {} has wrong length: got {}, expected {}",
+            warn!(
                 piece_index,
-                data.len(),
-                expected_length
+                got = data.len(),
+                expected = expected_length,
+                "Piece has wrong length"
             );
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);
@@ -319,9 +319,11 @@ impl DownloadManager {
             // Save piece data
             self.pieces.insert(piece_index, data);
 
-            println!(
-                "Piece {} verified! ({}/{})",
-                piece_index, self.completed, self.total_pieces
+            info!(
+                piece_index,
+                completed = self.completed,
+                total = self.total_pieces,
+                "Piece verified"
             );
 
             true
@@ -330,7 +332,7 @@ impl DownloadManager {
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);
 
-            eprintln!("Piece {} failed verification", piece_index);
+            warn!(piece_index, "Piece failed verification");
 
             false
         }
@@ -454,7 +456,7 @@ impl DownloadManager {
         for piece_index in stale {
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);
-            eprintln!("Piece {} timed out, requeuing", piece_index);
+            debug!(piece_index, "Piece timed out, requeuing");
         }
     }
 }

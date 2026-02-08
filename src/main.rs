@@ -15,6 +15,8 @@ use manager::DownloadManager;
 use peer_protocol::PeerConnection;
 use std::env;
 use std::path::PathBuf;
+use tracing::{debug, error, info, info_span, warn, Instrument};
+use tracing_subscriber::EnvFilter;
 
 /// Load and parse a torrent file.
 ///
@@ -28,13 +30,16 @@ use std::path::PathBuf;
 /// * `Ok(TorrentFile)` - Parsed torrent metadata
 /// * `Err(...)` - If file doesn't exist or is malformed
 fn load_torrent(path: PathBuf) -> Result<TorrentFile, Box<dyn std::error::Error>> {
-    println!("Parsing torrent file: {}", path.display());
+    info!(path = %path.display(), "Parsing torrent file");
     let torrent = TorrentFile::from_file(path)?;
 
-    println!("Torrent: {}", torrent.name);
-    println!("File size: {} bytes", torrent.total_size());
-    println!("Piece length: {} bytes", torrent.piece_length);
-    println!("Number of pieces: {}", torrent.pieces.len());
+    info!(
+        name = %torrent.name,
+        file_size = torrent.total_size(),
+        piece_length = torrent.piece_length,
+        num_pieces = torrent.pieces.len(),
+        "Torrent loaded"
+    );
 
     Ok(torrent)
 }
@@ -55,7 +60,7 @@ async fn get_peers_from_tracker(
     torrent: &TorrentFile,
     peer_id: &str,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    println!("\nContacting trackers...");
+    info!("Contacting trackers");
 
     let tracker_response = tracker::get_peers_with_fallback(torrent, &peer_id, 6881).await?;
 
@@ -67,7 +72,7 @@ async fn get_peers_from_tracker(
             .iter()
             .map(|p| format!("{}:{}", p.ip(), p.port()))
             .collect();
-        println!("✓ Found {} peers", peers.len());
+        info!(peer_count = peers.len(), "Found peers from tracker");
         Ok(peers)
     }
 }
@@ -117,10 +122,7 @@ async fn download_and_save(
     });
 
     // Connect to all peers and start downloading
-    println!(
-        "\nStarting download from {} peers...\n",
-        peer_addresses.len()
-    );
+    info!(peer_count = peer_addresses.len(), "Starting download");
     let mut tasks = vec![];
 
     for peer_addr in peer_addresses {
@@ -130,18 +132,23 @@ async fn download_and_save(
         let num_pieces = torrent.pieces.len();
 
         let task = tokio::spawn(async move {
-            match PeerConnection::connect(&peer_addr, &info_hash, &peer_id_clone, num_pieces).await
-            {
-                Ok((mut conn, _handshake)) => {
-                    println!("Connected to peer: {}", peer_addr);
-                    if let Err(e) = conn.run(manager_tx_clone).await {
-                        eprintln!("Peer {} error: {}", peer_addr, e);
+            let span = info_span!("peer", addr = %peer_addr);
+            async {
+                match PeerConnection::connect(&peer_addr, &info_hash, &peer_id_clone, num_pieces).await
+                {
+                    Ok((mut conn, _handshake)) => {
+                        info!("Connected");
+                        if let Err(e) = conn.run(manager_tx_clone).await {
+                            warn!(error = %e, "Peer session ended with error");
+                        }
+                    }
+                    Err(e) => {
+                        debug!(error = %e, "Failed to connect");
                     }
                 }
-                Err(e) => {
-                    eprintln!("Failed to connect to {}: {}", peer_addr, e);
-                }
             }
+            .instrument(span)
+            .await
         });
 
         tasks.push(task);
@@ -164,11 +171,11 @@ async fn download_and_save(
             if manager.file_written_successfully() {
                 Ok(())
             } else {
-                eprintln!("\n⚠️  Download completed but file write FAILED!");
+                error!("Download completed but file write FAILED");
                 Err("File could not be written to disk".into())
             }
         } else {
-            eprintln!("\n⚠️  Download incomplete");
+            warn!("Download incomplete");
             Err("Download did not complete all pieces".into())
         }
     } else {
@@ -191,10 +198,18 @@ async fn download_and_save(
 /// 5. Exit cleanly after completion
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Initialize structured logging
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .with_target(false)
+        .init();
+
     let args: Vec<String> = env::args().collect();
 
     if args.len() != 2 {
-        eprintln!("Usage: {} <torrent_file>", args[0]);
+        error!(usage = %format!("Usage: {} <torrent_file>", args[0]), "Invalid arguments");
         std::process::exit(1);
     }
 

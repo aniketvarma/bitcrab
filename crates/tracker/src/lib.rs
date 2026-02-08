@@ -30,6 +30,7 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::net::UdpSocket;
+use tracing::{info, warn};
 
 #[derive(Error, Debug)]
 pub enum TrackerError {
@@ -408,22 +409,22 @@ pub async fn get_peers_with_fallback(
     let mut last_error = String::from("No trackers available");
 
     for tracker_url in &trackers {
-        println!("Trying tracker: {}", tracker_url);
+        info!(tracker = %tracker_url, "Trying tracker");
 
         let result = try_single_tracker(tracker_url, torrent_metadata, peer_id, port).await;
 
         match result {
             Ok(response) if !response.peers().is_empty() => {
-                println!("✓ Found {} peers", response.peers().len());
+                info!(peer_count = response.peers().len(), "Found peers");
                 return Ok(response);
             }
             Ok(_) => {
                 last_error = "No peers returned".to_string();
-                println!("✗ No peers available");
+                warn!(tracker = %tracker_url, "No peers available");
             }
             Err(e) => {
                 last_error = e.to_string();
-                println!("✗ Error: {}", e);
+                warn!(tracker = %tracker_url, error = %e, "Tracker failed");
             }
         }
     }
