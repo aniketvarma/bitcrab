@@ -145,15 +145,16 @@ impl DownloadManager {
     /// # Workflow
     /// 1. Listen for peer messages (job requests, piece submissions)
     /// 2. Assign pieces to peers based on their bitfield
-    /// 3. Verify and save completed pieces
+    /// 3. Verify and save completed pieces (with bounds and length validation)
     /// 4. Check every 10 seconds for stale pieces (timeout)
-    /// 5. Continue until all channels close
+    /// 5. Write file(s) to disk when complete and exit loop
+    /// 6. Return None for job requests after completion to signal peer exit
     ///
     /// # Timeout Strategy
     /// tokio::select! checks:
     /// - Incoming messages from peers
-    /// - 10-second interval timer for requeue checks
-    /// - Channel closure (all peers disconnected)
+    /// - 10-second interval timer for requeue checks (30s timeout per piece)
+    /// - Exits when download completes and file written
     pub async fn run(&mut self) {
         let mut requeue_interval = tokio::time::interval(std::time::Duration::from_secs(10));
 
@@ -252,10 +253,13 @@ impl DownloadManager {
     /// Verifies piece integrity and stores if valid.
     ///
     /// # Verification Process
-    /// 1. Calculate SHA1 hash of downloaded data
-    /// 2. Compare with expected hash from .torrent
-    /// 3. If match: save piece and increment counter
-    /// 4. If mismatch: requeue piece for retry
+    /// 1. Check if piece already completed (prevent duplicates)
+    /// 2. Validate piece index is within bounds (security check)
+    /// 3. Validate data length matches expected piece length
+    /// 4. Calculate SHA1 hash of downloaded data
+    /// 5. Compare with expected hash from .torrent
+    /// 6. If match: save piece and increment counter
+    /// 7. If mismatch: requeue piece for retry
     ///
     /// # Returns
     /// true if piece is valid, false otherwise

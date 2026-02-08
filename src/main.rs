@@ -6,9 +6,9 @@
 //! ## Workflow
 //! 1. Load and parse `.torrent` file
 //! 2. Contact tracker(s) to get peer list
-//! 3. Connect to peers and download pieces
-//! 4. Verify pieces with SHA1 hash
-//! 5. Write completed file to disk
+//! 3. Connect to peers and download pieces in parallel
+//! 4. Verify pieces with SHA1 hash and validate data length
+//! 5. Write completed file(s) to disk (single-file or multi-file with directory structure)
 
 use bitcrab_torrent::TorrentFile;
 use manager::DownloadManager;
@@ -74,14 +74,15 @@ async fn get_peers_from_tracker(
 /// Download and save the torrent to disk.
 ///
 /// Connects to peers, downloads pieces in parallel, verifies them,
-/// and writes the completed file to disk.
+/// and writes the completed file(s) to disk.
+/// For multi-file torrents, creates directory structure and splits data across files.
 ///
 /// # Arguments
-/// * `torrent` - Torrent metadata (info hash, piece hashes, etc.)
+/// * `torrent` - Torrent metadata (info hash, piece hashes, file info, etc.)
 /// * `peer_addresses` - List of peer addresses to connect to
 ///
 /// # Returns
-/// * `Ok(())` - If download completes successfully
+/// * `Ok(())` - If download completes successfully and file(s) written
 /// * `Err(...)` - If download fails or file write fails
 async fn download_and_save(
     torrent: &TorrentFile,
@@ -183,8 +184,9 @@ async fn download_and_save(
 /// Orchestrates the entire download workflow:
 /// 1. Load torrent metadata
 /// 2. Get peers from tracker(s)
-/// 3. Download and verify all pieces
-/// 4. Write file to disk
+/// 3. Download and verify all pieces in parallel
+/// 4. Write file(s) to disk (single or multi-file)
+/// 5. Exit cleanly after completion
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
