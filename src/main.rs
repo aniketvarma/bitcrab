@@ -106,7 +106,7 @@ async fn download_and_save(
         torrent.piece_length as u32,
         torrent.total_size() as u64,
         torrent.pieces.clone(),
-        torrent.name.clone(),
+        std::path::PathBuf::from(&torrent.name),
         torrent.files.clone(),
     );
 
