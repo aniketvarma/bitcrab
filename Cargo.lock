@@ -15,6 +15,8 @@ dependencies = [
  "bitcrab-torrent",
  "manager",
  "peer-protocol",
+ "reqwest",
+ "tempfile",
  "tokio",
  "tracker",
 ]
