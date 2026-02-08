@@ -5,6 +5,7 @@
 
 use bitcrab_torrent::FileInfo;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
@@ -102,8 +103,8 @@ pub struct DownloadManager {
     piece_hashes: Vec<[u8; 20]>,
     /// Channel to receive messages from peers
     rx: mpsc::Receiver<PeerToManagerMsg>,
-    /// Output file name (or directory name for multi-file)
-    output_file_name: String,
+    /// Output file path (or directory path for multi-file)
+    output_path: PathBuf,
     /// File list for multi-file torrents (None for single-file)
     file_info: Option<Vec<FileInfo>>,
     /// Track if file was successfully written
@@ -116,7 +117,7 @@ impl DownloadManager {
         piece_length: u32,
         total_size: u64,
         piece_hashes: Vec<[u8; 20]>,
-        output_file_name: String,
+        output_path: PathBuf,
         file_info: Option<Vec<FileInfo>>,
     ) -> (Self, mpsc::Sender<PeerToManagerMsg>) {
         let pending_pieces: Vec<u32> = (0..total_pieces).collect();
@@ -132,7 +133,7 @@ impl DownloadManager {
             piece_hashes,
             rx,
             pieces: HashMap::new(),
-            output_file_name,
+            output_path,
             file_info,
             file_write_success: false,
         };
@@ -180,10 +181,10 @@ impl DownloadManager {
                             if self.is_complete() {
                                 println!("\n✓ All pieces downloaded!");
                                 println!("Writing file to disk...");
-                                match self.write_to_file(std::path::Path::new(&self.output_file_name)) {
+                                match self.write_to_file(&self.output_path) {
                                     Ok(_) => {
                                         self.file_write_success = true;
-                                        println!("✓ File saved: {}", self.output_file_name);
+                                        println!("✓ File saved: {}", self.output_path.display());
                                     }
                                     Err(e) => {
                                         self.file_write_success = false;
