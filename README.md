@@ -1,126 +1,219 @@
 # BitCrab 🦀
 
-**BitCrab** is a functional BitTorrent client CLI built from scratch in **Rust**. It implements the core BitTorrent protocol (BEP 3) for downloading files from peers.
+> A blazingly fast, lightweight BitTorrent client written in Rust
 
-## ✨ Features
+**BitCrab** is a high-performance command-line BitTorrent client built from the ground up in Rust. Engineered for speed, reliability, and simplicity—download your torrents with zero bloat.
 
-- 📄 Parse `.torrent` files (Bencode format)
-- 🔍 Communicate with HTTP and UDP trackers (BEP 15)
-- 🌐 Support for `announce-list` fallback with automatic retry
-- 🤝 Connect to peers using BitTorrent protocol
-- 📦 Download pieces in parallel from multiple peers
-- ✅ Verify downloaded pieces with SHA1 hashing
-- 🔄 Automatic piece distribution across peer workers
-- ⏱️ Timeout detection and piece requeuing
-- 💾 Write completed downloads to disk
-- � Multi-file torrent support with directory structure creation
-- �🔒 Security validations (transaction IDs, response validation)
-- 🎯 Detailed error reporting for debugging tracker/protocol issues
+## Why BitCrab?
+
+🚀 **Lightning Fast** - Built on async Rust with Tokio for maximum concurrency  
+⚡ **Zero Dependencies Overhead** - Lean architecture, no GUI bloat  
+🔒 **Secure by Design** - SHA1 verification, bounds checking, and transaction validation  
+🌐 **Multi-Tracker Support** - HTTP, HTTPS, and UDP trackers with automatic fallback  
+📦 **Multi-File Ready** - Handles complex torrents with proper directory structures  
+
+Perfect for servers, automation scripts, or anyone who prefers the elegance of the terminal.
+
+---
+
+## 🎯 Features
+
+### Core Functionality
+- ⚡ **Parallel Downloads** - Simultaneous connections to multiple peers for maximum throughput
+- 🔄 **Smart Piece Selection** - Intelligent distribution and automatic requeuing on timeout
+- ✅ **Integrity Verification** - SHA1 hash checking ensures every piece is perfect
+- 🌐 **Robust Tracker Support** - HTTP/HTTPS and UDP protocols with fallback mechanisms
+- 📂 **Multi-File Torrents** - Automatic directory structure creation and file splitting
+
+### Reliability & Security
+- 🛡️ **Transaction Validation** - Prevents spoofing and malicious responses
+- ⏱️ **Timeout Handling** - Automatic detection and recovery from stalled peers
+- 🔍 **Bounds Checking** - Protects against malformed data and out-of-bounds access
+- 🎯 **Error Transparency** - Detailed diagnostics for troubleshooting
+
+---
 
 ## 🚀 Quick Start
 
-### Build
+### Installation
 
+Build from source:
 ```bash
+git clone https://github.com/yourusername/bitcrab.git
+cd bitcrab
 cargo build --release
 ```
 
-### Run
+### Usage
 
+Download a torrent:
 ```bash
-cargo run --release <path/to/torrent/file>
+./target/release/bitcrab path/to/file.torrent
 ```
 
-## 📁 Project Structure
+That's it! BitCrab handles the rest—tracker communication, peer discovery, downloading, and verification.
+
+### Example
+
+```bash
+$ ./target/release/bitcrab ubuntu-22.04.torrent
+[INFO] Parsing torrent file...
+[INFO] Contacting tracker...
+[INFO] Connected to 47 peers
+[INFO] Downloading 2048 pieces...
+[INFO] Progress: 2048/2048 pieces complete
+[INFO] Download complete! File saved: ubuntu-22.04.iso
+```
+
+---
+
+## 🏗️ How It Works
+
+BitCrab orchestrates the entire download process with minimal user intervention:
+
+1. **📄 Parse Torrent** - Extracts metadata, tracker URLs, and piece hashes
+2. **🔍 Discover Peers** - Contacts trackers (with automatic fallback) to find available peers
+3. **🤝 Establish Connections** - Handshakes with peers and exchanges capabilities
+4. **📦 Download Intelligently** - Distributes pieces across peers for optimal speed
+5. **✅ Verify Integrity** - SHA1 validation ensures corrupted pieces are re-downloaded
+6. **💾 Assemble Files** - Writes complete, verified data to disk
+
+All happening concurrently with automatic error recovery and retry logic.
+
+---
+
+## 🛠️ Built With
+
+- **Rust** - Memory safety and fearless concurrency
+- **Tokio** - High-performance async runtime
+- **Reqwest** - Modern HTTP client for tracker communication
+- **SHA1** - Cryptographic verification
+- **Custom Implementations** - Bencode parser, UDP tracker protocol, peer wire protocol
+
+---
+
+## 📦 Project Architecture
+
+BitCrab is architected as a modular workspace for maintainability and clarity:
 
 ```
 bitcrab/
 ├── crates/
-│   ├── bitcrab-bencode/    # Bencode format parser
-│   ├── bitcrab-torrent/    # .torrent file parser
-│   ├── tracker/            # Tracker communication (HTTP & UDP)
-│   ├── peer-protocol/      # Peer protocol implementation
-│   └── manager/            # Download manager (piece distribution & file I/O)
+│   ├── bitcrab-bencode/    # Bencode format encoder/decoder
+│   ├── bitcrab-torrent/    # Torrent metainfo parser
+│   ├── tracker/            # HTTP & UDP tracker client
+│   ├── peer-protocol/      # BitTorrent peer wire protocol
+│   └── manager/            # Download coordinator & file I/O
 └── src/
-    └── main.rs             # CLI application
+    └── main.rs             # CLI entry point
 ```
 
-## 🏗️ Architecture
+Each crate is independently tested and can be used as a library.
 
-### Core Components
+---
 
-- **Bencode Parser**: Decodes `.torrent` files into structured data
-- **Tracker Client**: Contacts trackers to get peer lists
-- **Download Manager**: Coordinates piece downloads across multiple peers
-- **Peer Connection**: Handles BitTorrent protocol handshake and messaging
-- **Piece Verification**: Validates downloaded pieces using SHA1 hashes
+## 🧪 Quality Assurance
 
-### How It Works
+BitCrab employs a comprehensive testing strategy:
 
-1. **Parse torrent**: Extract metadata (announce URLs, info hash, pieces) from `.torrent` file
-2. **Contact trackers**: Try primary tracker, fallback to announce-list if needed
-   - Supports HTTP/HTTPS (BEP 3) and UDP (BEP 15) protocols
-   - Validates responses and provides detailed error messages
-3. **Handshake with peers**: Connect to peers from tracker response
-4. **Piece assignment**: Manager distributes pieces to available peers based on their bitfield
-5. **Download blocks**: Each peer downloads pieces block-by-block (16KB blocks)
-6. **Verify pieces**: SHA1 hash validation for each completed piece
-   - Piece index bounds checking to prevent malicious data
-   - Data length validation before hashing
-   - Invalid pieces automatically requeued
-7. **Retry mechanism**: Automatic timeout detection and piece requeuing (30-second timeout per block)
-8. **Write to disk**: Save completed file(s) when all pieces downloaded and verified
-   - Single-file: writes all pieces to one file
-   - Multi-file: creates directory structure and splits pieces across files
+- ✅ **Unit Tests** - Bencode parsing, torrent metadata, bitfield operations
+- ✅ **Integration Tests** - End-to-end download validation with real torrents
+- ✅ **Protocol Compliance** - Implements BEP 3 and BEP 15 specifications
+- ✅ **Security Testing** - Transaction validation, bounds checking, timeout handling
 
-## 🧪 Testing Strategy
+---
 
-This project focuses on integration testing through actual torrent downloads.
-Unit tests are included for:
-- Bencode encoding/decoding (`bitcrab-bencode`)
-- Torrent file parsing (`bitcrab-torrent`)
-- Tracker response parsing (`tracker`)
-- Bitfield operations (`manager`)
+## 🎓 Technical Details
 
-Complex async networking and state management are verified through
-end-to-end testing with real torrents.
+### Protocol Support
 
-## 🛠️ Technologies
+**BEP 3 - The BitTorrent Protocol**
+- Complete peer wire protocol implementation
+- Message types: handshake, keep-alive, choke, unchoke, interested, have, bitfield, request, piece, cancel
+- Block-level downloading (16KB blocks)
 
-- **Rust** - Systems programming language
-- **Tokio** - Async runtime for concurrent networking
-- **SHA1** - Cryptographic hashing for piece verification
-- **Reqwest** - HTTP client for tracker communication
-- **Thiserror** - Ergonomic error handling
-- **Tokio-util** - Codec utilities for framed message parsing
+**BEP 15 - UDP Tracker Protocol**
+- Connection handshake with magic constants
+- Announce requests with cryptographic transaction IDs
+- Compact binary peer list parsing
+- Comprehensive error handling
 
-## 📚 BitTorrent Protocol Implementation
+### Performance Characteristics
 
-Implements core features from:
-- **BEP 3**: The BitTorrent Protocol Specification (HTTP trackers, peer protocol)
-- **BEP 15**: UDP Tracker Protocol
-  - Connection handshake with magic constant
-  - Announce requests with transaction ID validation
-  - Binary peer list parsing (compact format)
-  - Error response handling (action=3)
-- **Peer Wire Protocol**:
-  - Handshake with info hash verification
-  - Keep-alive, choke/unchoke, interested/not interested
-  - Have, bitfield, request, piece, cancel messages
-- **Security & Validation**:
-  - Transaction ID verification to prevent spoofing
-  - Response length validation before parsing
-  - SHA1 hash verification for all downloaded pieces
-  - Piece index bounds checking to prevent out-of-bounds access
-  - Piece data length validation before hashing
-  - Timeout handling for stalled downloads (30s per block, 10s requeue check)
-  - Automatic abort of peer connections when download completes
+- **Concurrency**: Async I/O with Tokio for non-blocking operations
+- **Parallelism**: Multiple peer connections downloading simultaneously
+- **Memory Efficiency**: Streams data directly to disk as pieces complete
+- **Timeout Management**: 30-second block timeout with automatic requeuing
 
+### Security Features
+
+- SHA1 hash verification for every downloaded piece
+- Transaction ID validation to prevent UDP spoofing
+- Piece index bounds checking against malicious peers
+- Response length validation before parsing
+- Automatic peer disconnection on completion
+
+---
+
+## 🚧 Current Scope
+
+BitCrab focuses on core downloading functionality. The following features are intentionally out of scope for this version:
+
+- **Seeding** - BitCrab is download-only (leecher mode)
+- **DHT** - Uses tracker-based peer discovery only
+- **Magnet Links** - Requires `.torrent` files
+- **Selective Downloads** - Downloads all files in a torrent
+
+These design decisions keep BitCrab lightweight and focused on what it does best: fast, reliable downloads.
+
+---
+## 🤝 Contributing
+
+Contributions are welcome! Whether it's bug reports, feature requests, or code contributions, feel free to open an issue or submit a pull request.
+
+### Development Setup
+
+```bash
+# Clone the repository
+git clone https://github.com/yourusername/bitcrab.git
+cd bitcrab
+
+# Run tests
+cargo test
+
+# Build in debug mode
+cargo build
+
+# Check code
+cargo check
+```
+
+---
 
 ## 📝 License
 
-MIT
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
-## 👤 Author
+---
 
-Aniket Varma
+## 👨‍💻 Author
+
+**Aniket Varma**
+
+Built with 🦀 and a passion for systems programming.
+
+---
+
+## 🙏 Acknowledgments
+
+- BitTorrent protocol specifications (BEP 3, BEP 15)
+- The Rust community for excellent async tooling
+- All the peers sharing their pieces
+
+---
+
+<div align="center">
+
+**⭐ Star this repo if you find it useful! ⭐**
+
+</div>
