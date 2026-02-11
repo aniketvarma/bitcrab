@@ -33,7 +33,7 @@ async fn get_peers_from_tracker(
     info!("Contacting trackers");
 
     // Try all trackers in the torrent until one works.
-    let tracker_response = tracker::get_peers_with_fallback(torrent, &peer_id, 6881).await?;
+    let tracker_response = tracker::get_peers_with_fallback(torrent, peer_id, 6881).await?;
 
     if tracker_response.peers().is_empty() {
         Err("No peers available for this torrent".into())

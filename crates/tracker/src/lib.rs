@@ -505,7 +505,6 @@ impl AnnounceRequest {
 }
 
 #[allow(clippy::too_many_arguments)]
-
 /// This function sends an announce request to the UDP tracker using the connection ID obtained from the connect handshake.
 /// It return the list of peers
 async fn send_announce_request(

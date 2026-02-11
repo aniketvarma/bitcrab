@@ -162,8 +162,6 @@ pub async fn perform_handshake(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-
-///
 pub struct Request {
     pub index: u32,
     pub begin: u32,
