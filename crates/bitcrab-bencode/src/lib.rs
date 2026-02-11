@@ -87,7 +87,10 @@ pub fn parse_bencode(data: &[u8]) -> Result<BencodeValue, BencodeError> {
 
 /// Recursively parse a single bencode value starting at `pos`.
 /// Returns the parsed value and the position after it.
-pub fn parse_bencode_recursive(data: &[u8], pos: usize) -> Result<(BencodeValue, usize), BencodeError> {
+pub fn parse_bencode_recursive(
+    data: &[u8],
+    pos: usize,
+) -> Result<(BencodeValue, usize), BencodeError> {
     if pos >= data.len() {
         return Err(BencodeError::UnexpectedEnd);
     }

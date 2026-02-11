@@ -82,7 +82,8 @@ impl TorrentFile {
         };
 
         // Extract the raw bytes of the info dictionary for hashing
-        let info_bytes = extract_info_bytes(&file_bytes).map_err(|e| TorrentError::BencodeParse(e.to_string()))?;
+        let info_bytes = extract_info_bytes(&file_bytes)
+            .map_err(|e| TorrentError::BencodeParse(e.to_string()))?;
 
         //converting info info dict bytes into a fixed size sha-1 hash array of 20 bytes
         let info_hash: [u8; 20] = {
@@ -134,8 +135,7 @@ impl TorrentFile {
             (announce, trackers)
         };
 
-
-        // The info dictionary contains critical metadata about the torrent, including the name, piece length, piece hashes, and file information. 
+        // The info dictionary contains critical metadata about the torrent, including the name, piece length, piece hashes, and file information.
         //We extract this dictionary from the top-level dictionary and parse its contents to populate the corresponding fields in the TorrentFile struct.
         // If any required fields are missing or have invalid types, we return an error indicating the specific issue with the torrent structure.
         let info_dict = dict
@@ -145,7 +145,6 @@ impl TorrentFile {
             .ok_or_else(|| {
                 TorrentError::InvalidStructure("Info key's value is not a dictionary".into())
             })?;
-       
 
         let name: String = {
             let name_bytes = info_dict
@@ -276,7 +275,6 @@ impl TorrentFile {
             })
         }
     }
-
 
     /// Calculates the total size of the torrent in bytes.
     ///  For single-file torrents, it returns the length of the file.

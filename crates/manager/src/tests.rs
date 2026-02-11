@@ -83,5 +83,3 @@ fn test_write_to_file_empty() {
     // Cleanup
     let _ = std::fs::remove_file(temp_path);
 }
-
-

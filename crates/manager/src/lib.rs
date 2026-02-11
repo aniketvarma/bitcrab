@@ -221,8 +221,6 @@ impl DownloadManager {
         })
     }
 
-
-    
     /// Verify a piece against its hash and store it if valid. Returns whether it was accepted.
     fn verify_and_save_piece(&mut self, piece_index: u32, data: Vec<u8>) -> bool {
         // If we already have this piece, nothing to do.

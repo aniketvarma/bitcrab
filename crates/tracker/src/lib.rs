@@ -120,9 +120,8 @@ pub fn build_tracker_url(
     Ok(url)
 }
 
-
 /// This fn makes an HTTP GET request to http tracker and returns the response body as a vector of bytes.
-/// 
+///
 pub fn make_http_request(url: &str) -> Result<Vec<u8>, TrackerError> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -205,7 +204,8 @@ pub fn try_http_tracker(
     let url = build_tracker_url(&temp_torrent, peer_id, port, temp_torrent.total_size())?;
 
     let response_bytes = make_http_request(&url)?;
-    let parsed_bencode = parse_bencode(&response_bytes).map_err(|e| TrackerError::ParseResponse(e.to_string()))?;
+    let parsed_bencode =
+        parse_bencode(&response_bytes).map_err(|e| TrackerError::ParseResponse(e.to_string()))?;
     parse_tracker_response(&parsed_bencode)
 }
 
@@ -573,7 +573,6 @@ async fn send_announce_request(
 
     let mut peers = Vec::new();
 
-    
     if len > 20 {
         let peer_data = &response[20..len];
 
@@ -587,7 +586,7 @@ async fn send_announce_request(
     }
 
     //if len is exactly 20, it means the tracker responded with no peers, which is a valid response but indicates that there are currently no peers available for the torrent.
-    // In this case, we return error 
+    // In this case, we return error
     if peers.is_empty() {
         return Err(TrackerError::InvalidPeerData(
             "No peers returned from tracker".into(),

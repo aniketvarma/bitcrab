@@ -541,13 +541,12 @@ impl PeerConnection {
 
         // we download the piece in blocks until we have the entire piece
         while offset < job.piece_length {
-            
-          // reason for using std::cmp::min here is to ensure that we do not request a block that exceeds the remaining length of the piece.
-          // Since the last block of a piece may be smaller than the standard BLOCK_SIZE, we need to calculate the actual size of the block to request based on how much of the piece is left to download.
-          // By using std::cmp::min, we can ensure that we request a block size that is appropriate for the remaining data in the piece, preventing us from requesting more data than is actually needed and ensuring that we correctly handle pieces that are not an exact multiple of BLOCK_SIZE.
-         let block_size = std::cmp::min(BLOCK_SIZE, job.piece_length - offset);
+            // reason for using std::cmp::min here is to ensure that we do not request a block that exceeds the remaining length of the piece.
+            // Since the last block of a piece may be smaller than the standard BLOCK_SIZE, we need to calculate the actual size of the block to request based on how much of the piece is left to download.
+            // By using std::cmp::min, we can ensure that we request a block size that is appropriate for the remaining data in the piece, preventing us from requesting more data than is actually needed and ensuring that we correctly handle pieces that are not an exact multiple of BLOCK_SIZE.
+            let block_size = std::cmp::min(BLOCK_SIZE, job.piece_length - offset);
 
-         let request = Request {
+            let request = Request {
                 index: job.piece_index,
                 begin: offset,
                 length: block_size,
@@ -574,7 +573,6 @@ impl PeerConnection {
     ) -> Result<Vec<u8>, PeerError> {
         let timeout = tokio::time::Duration::from_secs(30);
         let wait_future = async {
-
             // we loop indefinitely until we receive the expected block from the peer, or encounter an error
             loop {
                 match self.next().await {
@@ -595,7 +593,6 @@ impl PeerConnection {
             }
         };
 
-        
         match tokio::time::timeout(timeout, wait_future).await {
             Ok(result) => result,
             Err(_) => Err(PeerError::BlockTimeout),
