@@ -1,8 +1,3 @@
-//! # Peer Protocol Implementation
-//!
-//! Implements the BitTorrent peer wire protocol (BEP 3).
-//! Handles peer connections, message exchange, and piece downloading.
-
 use bytes::{Buf, BufMut, BytesMut};
 use futures::{SinkExt, StreamExt};
 use manager::{Bitfield, PeerToManagerMsg, PieceJob, BLOCK_SIZE};
@@ -14,8 +9,9 @@ use tokio::sync::mpsc;
 use tokio_util::codec::{Decoder, Encoder, Framed};
 use tracing::{debug, instrument, warn};
 
-/// Errors that can occur during peer communication
 #[derive(Error, Debug)]
+
+/// Represents various errors that can occur during peer communication and message handling in the BitTorrent protocol implementation.
 pub enum PeerError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
@@ -42,21 +38,30 @@ pub enum PeerError {
 #[cfg(test)]
 mod tests;
 
-/// BitTorrent protocol handshake message.
-///
-/// The handshake is the first message sent when connecting to a peer.
-/// Format: <pstrlen><pstr><reserved><info_hash><peer_id>
-/// Total: 68 bytes (1 + 19 + 8 + 20 + 20)
 #[derive(Debug, Clone, PartialEq, Eq)]
+
+/// Handshake struct represents the structure of the handshake message exchanged between peers in the BitTorrent protocol.
 pub struct Handshake {
+    // The length of the protocol string, which is always 19 for the standard BitTorrent protocol.
     lenpstr: u8,
+
+    // The protocol string itself, which is "BitTorrent protocol" in ASCII.
     pstr: [u8; 19],
+
+    // Reserved bytes for future use, typically set to zero.
     reserved: [u8; 8],
+
+    // The info hash of the torrent, which is a 20-byte SHA-1 hash of the torrent's info dictionary.
+    // This is used to identify the torrent and ensure that peers are sharing the same file.
     info_hash: [u8; 20],
+
+    // The peer ID, which is a 20-byte string used to identify the client to other peers.
     peer_id: [u8; 20],
 }
 
 impl Handshake {
+    /// Creates a new Handshake instance with the given peer ID and info hash,
+    /// initializing the protocol string and reserved bytes according to the BitTorrent protocol specifications.
     pub fn new(peer_id: &[u8; 20], info_hash: &[u8; 20]) -> Self {
         Handshake {
             lenpstr: 19,
@@ -67,6 +72,7 @@ impl Handshake {
         }
     }
 
+    /// Converts the Handshake instance into a BytesMut buffer suitable for transmission over a network.
     pub fn into_bytes(&self) -> BytesMut {
         let mut bytes: BytesMut = BytesMut::with_capacity(68);
         bytes.put_u8(self.lenpstr);
@@ -77,7 +83,10 @@ impl Handshake {
         bytes
     }
 
+    /// Parses a Handshake instance from a given byte slice, validating the length and structure of the handshake message.
+    /// Returns a Result containing the Handshake instance if successful, or a PeerError if the handshake is invalid.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PeerError> {
+        // The handshake message must be exactly 68 bytes long
         if bytes.len() != 68 {
             return Err(PeerError::InvalidHandshake(
                 "Invalid handshake length".into(),
@@ -85,6 +94,8 @@ impl Handshake {
         }
 
         let pstrlen = bytes[0];
+
+        // Protocol string length must be 19 for standard BitTorrent.
         if pstrlen != 19 {
             return Err(PeerError::InvalidHandshake(
                 "Invalid protocol string length".into(),
@@ -113,38 +124,33 @@ impl Handshake {
     }
 }
 
-/// Performs BitTorrent handshake with a peer.
-///
-/// # Handshake Process
-/// 1. Connect to peer via TCP
-/// 2. Send our handshake (68 bytes)
-/// 3. Receive peer's handshake (68 bytes)
-/// 4. Verify info_hash matches
-///
-/// # Arguments
-/// * `peer_addr` - Peer's IP:port
-/// * `info_hash` - Torrent identifier (must match)
-/// * `peer_id` - Our 20-byte client ID
-///
-/// # Returns
-/// Tuple of (TcpStream, peer's Handshake) on success
 #[instrument(skip(info_hash, peer_id), fields(addr = %peer_addr))]
+/// Performs the handshake with a peer, ensuring the info hash matches and returning the established TCP stream and handshake.
 pub async fn perform_handshake(
     peer_addr: &str,
     info_hash: &[u8; 20],
     peer_id: &[u8; 20],
 ) -> Result<(TcpStream, Handshake), PeerError> {
+    // connecting to the peer's TCP address
+    debug!("Connecting to peer");
     let mut stream = TcpStream::connect(peer_addr).await?;
+
+    // creating our handshake message with the provided peer ID and info hash
 
     let my_handshake = Handshake::new(peer_id, info_hash);
 
+    // converting the handshake message into bytes for transmission
+
     let handshake_bytes = my_handshake.into_bytes();
 
+    // sending the handshake message to the peer
     stream.write_all(&handshake_bytes).await?;
+    debug!("Sent handshake, waiting for response");
 
     let mut response_bytes = [0u8; 68];
 
     stream.read_exact(&mut response_bytes).await?;
+    debug!("Received handshake response");
 
     let peer_handshake = Handshake::from_bytes(&response_bytes)?;
 
@@ -156,6 +162,8 @@ pub async fn perform_handshake(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+
+///
 pub struct Request {
     pub index: u32,
     pub begin: u32,
@@ -169,22 +177,6 @@ pub struct Piece {
     pub block: Vec<u8>,
 }
 
-/// BitTorrent peer wire protocol messages (BEP 3).
-///
-/// # Message Format
-/// Each message: <length><id><payload>
-/// - length: 4 bytes (u32 big-endian, includes id + payload)
-/// - id: 1 byte (message type 0-8)
-/// - payload: variable
-///
-/// # Message Types
-/// - Choke/Unchoke: Flow control (prevents download)
-/// - Interested/NotInterested: Download intent
-/// - Have: Announce piece completion
-/// - Bitfield: Announce all available pieces
-/// - Request: Request block download
-/// - Piece: Deliver block data
-/// - Cancel: Cancel pending request
 pub enum PeerMessage {
     KeepAlive,
     Choke,
@@ -198,73 +190,81 @@ pub enum PeerMessage {
     Cancel(Request),
 }
 
-/// Tracks state of connection with a peer.
-///
-/// Maintains both our state and the peer's state according
-/// to the BitTorrent protocol.
+/// Represents the state of a peer connection
 pub struct PeerState {
-    /// Our state with respect to the peer.
+    /// Whether we are currently choking the peer (i.e., not sending them pieces)
     pub am_choking: bool,
+    /// Whether we are currently interested in the peer's pieces
     pub am_interested: bool,
 
-    /// The peer's state with respect to us.
+    /// Whether the peer is currently choking us (i.e., not sending us pieces)
     pub peer_choking: bool,
+    /// Whether the peer is currently interested in our pieces
     pub peer_interested: bool,
 
-    /// The pieces the peer has advertised.
+    /// The bitfield representing which pieces the peer has available for download
     pub bitfield: Bitfield,
 }
 
 impl PeerState {
-    /// Creates a new PeerState with the default initial values.
-    /// `num_pieces` is the total number of pieces in the torrent.
+    /// Creates a new PeerState with the given number of pieces, initializing the bitfield and default states for choking and interest.
+    /// The bitfield is initialized to all zeros, indicating that the peer has no pieces available until we receive a bitfield message from them.
+    /// The choking and interested states are set to their default values, with us choking the peer and not being interested until we receive messages that change these states.
     pub fn new(num_pieces: usize) -> Self {
-        // The bitfield vector must be large enough to hold all piece flags.
         let bitfield_len = num_pieces.div_ceil(8);
         Self {
             am_choking: true,
             am_interested: false,
             peer_choking: true,
             peer_interested: false,
-            // We initialize the bitfield to all zeros, assuming the peer has no pieces
-            // until they send us their actual bitfield message.
             bitfield: Bitfield(vec![0; bitfield_len]),
         }
     }
 }
 
-/// Tokio codec for encoding/decoding BitTorrent peer messages.
-///
-/// Handles framing of variable-length messages over TCP stream.
+/// PeerCodec is a object that implements the Encoder and Decoder traits for encoding and decoding PeerMessage instances to and from byte streams according to the BitTorrent protocol specifications.
+///  It handles the serialization and deserialization of messages, ensuring that they are correctly formatted for transmission over a network connection between peers.
 pub struct PeerCodec;
 
 impl Decoder for PeerCodec {
     type Item = PeerMessage;
     type Error = std::io::Error;
 
+    // src is a buffer that contains the raw bytes received from the peer.
+    // src is automatically created by the Framed object that wraps the TcpStream, and it accumulates incoming data until a complete message can be decoded according to the protocol specifications.
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
         if src.len() < 4 {
             return Ok(None);
         }
 
         let mut msg_len_bytes = &src[..4];
+
+        // we do not have to worry about little-endian vs big-endian here because the BitTorrent protocol specifies that all integers are in big-endian format, and the get_u32 method from the bytes crate reads integers in big-endian order by default.
+        // Therefore, we can directly use get_u32 without any additional handling for endianness. This applies to all multi-byte integers.
         let msg_len = msg_len_bytes.get_u32() as usize;
 
+        // not enough data to read the full message, so we reserve more space and wait for more data to arrive before trying to decode again
         if src.len() < 4 + msg_len {
             src.reserve(4 + msg_len - src.len());
             return Ok(None);
         }
 
+        // we have enough data to read the full message, so we can advance the buffer to consume the length prefix and then read the message ID and payload according to the protocol specifications
         src.advance(4);
 
+        // A message length of 0 indicates a keep-alive message, which has no payload and is used to maintain the connection between peers.
+        // We can return a PeerMessage::KeepAlive variant in this case without needing to read any further data from the buffer.
         if msg_len == 0 {
             return Ok(Some(PeerMessage::KeepAlive));
         }
 
+        // again we do not have to worry about endianness here because the get_u8 method reads a single byte, which is not affected by endianness.
         let msg_id = src.get_u8();
 
+        //  msg_len = payload_len + 1 (for the message ID byte)
         let payload_len = msg_len - 1;
 
+        // returning the appropriate PeerMessage variant based on the message ID and payload, following the structure defined by the BitTorrent protocol for each message type.
         let msg = match msg_id {
             0 => PeerMessage::Choke,
             1 => PeerMessage::Unchoke,
@@ -291,7 +291,6 @@ impl Decoder for PeerCodec {
             7 => {
                 let index = src.get_u32();
                 let begin = src.get_u32();
-                // Block is whatever is left in the payload
                 let block = src.split_to(payload_len - 8).to_vec();
                 PeerMessage::Piece(Piece {
                     index,
@@ -310,7 +309,6 @@ impl Decoder for PeerCodec {
                 })
             }
             _ => {
-                // Unknown ID: consume bytes to stay in sync
                 src.advance(payload_len);
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "Unknown Opcode"));
             }
@@ -325,12 +323,10 @@ impl Encoder<PeerMessage> for PeerCodec {
 
     fn encode(&mut self, item: PeerMessage, dst: &mut BytesMut) -> Result<(), Self::Error> {
         match item {
-            // KeepAlive: Special case. Just 4 bytes of zeros.
             PeerMessage::KeepAlive => {
                 dst.put_u32(0);
             }
 
-            // Simple Messages (Length 1, Payload None)
             PeerMessage::Choke => {
                 dst.put_u32(1);
                 dst.put_u8(0);
@@ -348,24 +344,18 @@ impl Encoder<PeerMessage> for PeerCodec {
                 dst.put_u8(3);
             }
 
-            // Have: Payload is piece index (u32).
-            // Length = 1 (ID) + 4 (u32) = 5
             PeerMessage::Have(piece_index) => {
                 dst.put_u32(5);
                 dst.put_u8(4);
                 dst.put_u32(piece_index);
             }
 
-            // Bitfield: Payload is the bitfield vector.
-            // Length = 1 (ID) + vector length
             PeerMessage::Bitfield(bitfield) => {
                 dst.put_u32(1 + bitfield.len() as u32);
                 dst.put_u8(5);
                 dst.extend_from_slice(&bitfield);
             }
 
-            // Request: Payload is Index(u32) + Begin(u32) + Length(u32).
-            // Length = 1 (ID) + 4 + 4 + 4 = 13
             PeerMessage::Request(req) => {
                 dst.put_u32(13);
                 dst.put_u8(6);
@@ -374,8 +364,6 @@ impl Encoder<PeerMessage> for PeerCodec {
                 dst.put_u32(req.length);
             }
 
-            // Piece: Payload is Index(u32) + Begin(u32) + Data(Vec<u8>).
-            // Length = 1 (ID) + 4 + 4 + block length
             PeerMessage::Piece(piece) => {
                 dst.put_u32(9 + piece.block.len() as u32);
                 dst.put_u8(7);
@@ -384,8 +372,6 @@ impl Encoder<PeerMessage> for PeerCodec {
                 dst.extend_from_slice(&piece.block);
             }
 
-            // Cancel: Same payload structure as Request.
-            // Length = 1 (ID) + 12 = 13
             PeerMessage::Cancel(req) => {
                 dst.put_u32(13);
                 dst.put_u8(8);
@@ -398,12 +384,16 @@ impl Encoder<PeerMessage> for PeerCodec {
     }
 }
 
+/// Represents a connection to a peer.
+/// socket is a frame which wraps a TcpStream and uses the PeerCodec to encode and decode messages according to the BitTorrent protocol.
 pub struct PeerConnection {
     pub socket: Framed<TcpStream, PeerCodec>,
     pub state: PeerState,
 }
 
 impl PeerConnection {
+    /// Creates a new PeerConnection
+    ///  num_pieces is used to initialize the PeerState with the correct size for the bitfield
     pub fn new(stream: TcpStream, num_pieces: usize) -> Self {
         Self {
             socket: Framed::new(stream, PeerCodec),
@@ -411,37 +401,43 @@ impl PeerConnection {
         }
     }
 
+    /// Connects to a peer and performs the BitTorrent handshake.
+    /// Returns a tuple containing the PeerConnection and the Handshake received from the peer.
     pub async fn connect(
         peer_addr: &str,
         info_hash: &[u8; 20],
         peer_id: &[u8; 20],
         num_pieces: usize,
     ) -> Result<(Self, Handshake), PeerError> {
-        // perform handshake
-
         let (stream, peer_handshake) = perform_handshake(peer_addr, info_hash, peer_id).await?;
-
-        // create PeerConnection struct
 
         let connection = PeerConnection::new(stream, num_pieces);
 
         Ok((connection, peer_handshake))
     }
 
+    /// Waits for the next message from the peer and returns it as a PeerMessage.
+    /// Returns an error if the connection is closed or if there is an IO error while reading from the socket.
     pub async fn next(&mut self) -> Option<Result<PeerMessage, io::Error>> {
         self.socket.next().await
     }
 
+    /// Sends a message to the peer.
+    /// Returns an error if there is an IO error while writing to the socket.
     pub async fn send(&mut self, msg: PeerMessage) -> Result<(), io::Error> {
         self.socket.send(msg).await
     }
 
     #[instrument(skip(self, manager_tx))]
+
+    /// Main loop for handling communication with the peer.
+    ///  It waits for the initial bitfield message, sends an interested message, waits for an unchoke message, and then continuously requests pieces from the manager
+    ///  and downloads them from the peer until there are no more pieces to download or the connection is closed.
     pub async fn run(
         &mut self,
         manager_tx: mpsc::Sender<PeerToManagerMsg>,
     ) -> Result<(), PeerError> {
-        // Wait for bitfield
+        // loop for waiting for the initial bitfield message from the peer
         loop {
             match self.next().await {
                 Some(Ok(PeerMessage::Bitfield(bits))) => {
@@ -449,18 +445,25 @@ impl PeerConnection {
                     debug!("Received bitfield");
                     break;
                 }
+
+                // we can receive other messages before the bitfield, but we will ignore them until we get the bitfield since we need it to determine which pieces the peer has available for download.
                 Some(Ok(_)) => continue,
+
                 Some(Err(e)) => return Err(PeerError::Io(e)),
+
                 None => return Err(PeerError::ConnectionClosed),
             }
         }
 
-        // Send interested message
+        // after receiving the bitfield, we can send an interested message to the peer to indicate that we want to download pieces from them.
+        // This will typically cause the peer to unchoke us if they are willing to share pieces with us.
         self.send(PeerMessage::Interested).await?;
+
+        // we update our state to reflect that we are now interested in the peer's pieces.
         self.state.am_interested = true;
         debug!("Sent Interested");
 
-        // Wait for unchoke
+        // loop for waiting for the unchoke message from the peer, which indicates that they are willing to share pieces with us and we can start requesting pieces.
         loop {
             match self.next().await {
                 Some(Ok(PeerMessage::Unchoke)) => {
@@ -474,11 +477,17 @@ impl PeerConnection {
             }
         }
 
-        // Main download loop
+        // loop for continuously requesting pieces from the manager
+        // and downloading them from the peer until there are no more pieces to download or the connection is closed.
         loop {
-            // Request job from manager
+            // we create a oneshot channel to receive the piece job from the manager after we send the request for a job.
+            // reply_tx is used by manager to send the piece job to our worker task
+            //  reply_rx is used by our worker task to receive the piece job from the manager after we send the request for a job.
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
 
+            //manager_tx is used by our worker task to send a request for a piece job to the manager, along with our current bitfield and the reply channel for receiving the piece job.
+            //manager tx is a mpsc channel, we can send multiple request unlike oneshot channel
+            // this channel is crated in the download manager and passed to the peer connection when it is created, allowing the peer connection to communicate with the manager to request piece jobs and submit completed pieces for validation and writing to disk.
             manager_tx
                 .send(PeerToManagerMsg::RequestJob {
                     bitfield: self.state.bitfield.clone(),
@@ -487,23 +496,25 @@ impl PeerConnection {
                 .await
                 .map_err(|_| PeerError::ConnectionClosed)?;
 
+            // we wait for the piece job from the manager using the reply_rx oneshot channel handle
+            // If the manager sends us a piece job, we proceed to download it from the peer.
+            // If the manager indicates that there are no more pieces to download (by sending None), we break out of the loop and end the connection.
             let job: Option<PieceJob> = reply_rx.await.map_err(|_| PeerError::ConnectionClosed)?;
 
-            // If no job available, download is likely complete - exit gracefully
             let job = match job {
                 Some(j) => j,
                 None => {
-                    // No more pieces to download
                     return Ok(());
                 }
             };
 
-            // Download the piece
+            // downloading the piece from the peer using the download_piece method
             let piece_data = self.download_piece(&job).await?;
 
-            // Submit piece to manager for verification
+            //Creating oneshot channel handles for receiving the validation result from the manager after submitting the completed piece.
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
 
+            //sending piece data to the manager for validation
             manager_tx
                 .send(PeerToManagerMsg::SubmitPiece {
                     piece_index: job.piece_index,
@@ -513,26 +524,30 @@ impl PeerConnection {
                 .await
                 .map_err(|_| PeerError::ConnectionClosed)?;
 
-            // Wait for verification result
-            let _is_valid = reply_rx.await.map_err(|_| PeerError::ConnectionClosed)?;
+            // waiting for the validation result from the manager using the reply_rx oneshot channel handle
+            let is_valid = reply_rx.await.map_err(|_| PeerError::ConnectionClosed)?;
+
+            if !is_valid {
+                debug!("Piece validation failed, requesting next piece from this peer");
+                continue; // skip to next iteration, request another piece
+            }
         }
     }
 
     async fn download_piece(&mut self, job: &PieceJob) -> Result<Vec<u8>, PeerError> {
-        // Buffer to collect all blocks
         let mut piece_data = Vec::with_capacity(job.piece_length as usize);
 
-        // Start at the beginning of the piece
         let mut offset = 0u32;
 
-        // Keep downloading until we have the whole piece
+        // we download the piece in blocks until we have the entire piece
         while offset < job.piece_length {
-            // Calculate how many bytes to request in this block
-            // (last block might be smaller than BLOCK_SIZE)
-            let block_size = std::cmp::min(BLOCK_SIZE, job.piece_length - offset);
+            
+          // reason for using std::cmp::min here is to ensure that we do not request a block that exceeds the remaining length of the piece.
+          // Since the last block of a piece may be smaller than the standard BLOCK_SIZE, we need to calculate the actual size of the block to request based on how much of the piece is left to download.
+          // By using std::cmp::min, we can ensure that we request a block size that is appropriate for the remaining data in the piece, preventing us from requesting more data than is actually needed and ensuring that we correctly handle pieces that are not an exact multiple of BLOCK_SIZE.
+         let block_size = std::cmp::min(BLOCK_SIZE, job.piece_length - offset);
 
-            // Request this block from the peer
-            let request = Request {
+         let request = Request {
                 index: job.piece_index,
                 begin: offset,
                 length: block_size,
@@ -540,48 +555,47 @@ impl PeerConnection {
 
             self.send(PeerMessage::Request(request)).await?;
 
-            // Wait for the peer to send us the block
             let block_data = self.wait_for_block(job.piece_index, offset).await?;
 
-            // Add this block to our piece data
             piece_data.extend_from_slice(&block_data);
 
-            // Move to the next block
+            // we update the offset by the size of the block we just downloaded, and continue the loop until we have downloaded the entire piece.
             offset += block_size;
         }
 
         Ok(piece_data)
     }
 
+    // wait_for_block is a helper method that waits for a specific block of data from the peer, identified by the piece index and block offset.
     async fn wait_for_block(
         &mut self,
         expected_index: u32,
         expected_offset: u32,
     ) -> Result<Vec<u8>, PeerError> {
-        // Add 30-second timeout to prevent infinite waiting
         let timeout = tokio::time::Duration::from_secs(30);
         let wait_future = async {
+
+            // we loop indefinitely until we receive the expected block from the peer, or encounter an error
             loop {
                 match self.next().await {
                     Some(Ok(PeerMessage::Piece(piece))) => {
-                        // Check if this is the block we requested
                         if piece.index == expected_index && piece.begin == expected_offset {
                             return Ok(piece.block);
                         }
-                        // Otherwise, ignore and keep waiting
                     }
                     Some(Ok(PeerMessage::Choke)) => {
                         self.state.peer_choking = true;
                         warn!("Peer choked us mid-download");
                         return Err(PeerError::PeerChoked);
                     }
-                    Some(Ok(_)) => continue, // Ignore other messages
+                    Some(Ok(_)) => continue,
                     Some(Err(e)) => return Err(PeerError::Io(e)),
                     None => return Err(PeerError::ConnectionClosed),
                 }
             }
         };
 
+        
         match tokio::time::timeout(timeout, wait_future).await {
             Ok(result) => result,
             Err(_) => Err(PeerError::BlockTimeout),

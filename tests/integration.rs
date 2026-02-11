@@ -1,21 +1,3 @@
-//! # End-to-End Integration Tests for BitCrab
-//!
-//! Verifies the complete download pipeline with **real torrents** over the network.
-//! All content used is public-domain or Creative-Commons licensed.
-//!
-//! ## Running
-//! ```bash
-//! # Run all integration tests (requires network access)
-//! cargo test --test integration -- --ignored --nocapture
-//!
-//! # Run a single test
-//! cargo test --test integration test_tracker_returns_peers -- --ignored --nocapture
-//!
-//! # Full download test with a custom torrent
-//! BITCRAB_TEST_TORRENT_URL="https://example.com/my.torrent" \
-//!     cargo test --test integration test_download_public_domain_torrent -- --ignored --nocapture
-//! ```
-
 use std::path::PathBuf;
 
 use bitcrab_torrent::TorrentFile;
@@ -23,26 +5,11 @@ use manager::DownloadManager;
 use peer_protocol::PeerConnection;
 use tempfile::TempDir;
 
-// ---------------------------------------------------------------------------
-// Torrent URLs — public-domain / CC-licensed, well-seeded
-// ---------------------------------------------------------------------------
-
-/// Ubuntu release torrent (always seeded by Canonical & mirrors).
-/// Used for lightweight tests that parse metadata or contact trackers
-/// without downloading the full ISO.
 const UBUNTU_TORRENT_URL: &str =
     "https://releases.ubuntu.com/noble/ubuntu-24.04.3-desktop-amd64.iso.torrent";
 
-/// Sintel — a Creative-Commons-licensed short film by the Blender Foundation.
-/// ~129 MB, well-seeded on public trackers. Used for the full download test.
 const SINTEL_TORRENT_URL: &str = "https://webtorrent.io/torrents/sintel.torrent";
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Download a `.torrent` metadata file from `url` into `dir`.
-/// Returns the local path to the saved file.
 async fn fetch_torrent(url: &str, dir: &std::path::Path) -> PathBuf {
     let resp = reqwest::get(url)
         .await
@@ -59,7 +26,6 @@ async fn fetch_torrent(url: &str, dir: &std::path::Path) -> PathBuf {
     path
 }
 
-/// Convert a peer-id string into the fixed-size byte array the protocol needs.
 fn peer_id_to_bytes(peer_id: &str) -> [u8; 20] {
     let mut arr = [0u8; 20];
     let b = peer_id.as_bytes();
@@ -68,14 +34,8 @@ fn peer_id_to_bytes(peer_id: &str) -> [u8; 20] {
     arr
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-/// Parse a real `.torrent` file fetched from the internet and verify all
-/// critical metadata fields are present and sane.
 #[tokio::test]
-#[ignore] // requires network
+#[ignore]
 async fn test_parse_real_torrent_file() {
     let tmp = TempDir::new().unwrap();
     let path = fetch_torrent(UBUNTU_TORRENT_URL, tmp.path()).await;
@@ -89,7 +49,6 @@ async fn test_parse_real_torrent_file() {
     assert!(!torrent.announce.is_empty(), "announce URL must exist");
     assert_eq!(torrent.info_hash.len(), 20, "info_hash must be 20 bytes");
 
-    // Pieces should cover the file length
     let expected_pieces =
         (torrent.total_size() as f64 / torrent.piece_length as f64).ceil() as usize;
     assert_eq!(
@@ -99,10 +58,8 @@ async fn test_parse_real_torrent_file() {
     );
 }
 
-/// Contact a live tracker and assert that it returns at least one peer.
-/// Sintel is a CC-licensed film well-seeded on public UDP trackers.
 #[tokio::test]
-#[ignore] // requires network
+#[ignore]
 async fn test_tracker_returns_peers() {
     let tmp = TempDir::new().unwrap();
     let path = fetch_torrent(SINTEL_TORRENT_URL, tmp.path()).await;
@@ -131,10 +88,8 @@ async fn test_tracker_returns_peers() {
     );
 }
 
-/// Connect to a real peer, complete the BitTorrent handshake, and verify the
-/// returned info-hash matches the torrent we requested.
 #[tokio::test]
-#[ignore] // requires network
+#[ignore]
 async fn test_peer_handshake() {
     let tmp = TempDir::new().unwrap();
     let path = fetch_torrent(SINTEL_TORRENT_URL, tmp.path()).await;
@@ -143,7 +98,6 @@ async fn test_peer_handshake() {
     let peer_id = tracker::generate_peer_id();
     let pid_bytes = peer_id_to_bytes(&peer_id);
 
-    // Get peers from tracker
     let response = tracker::get_peers_with_fallback(&torrent, &peer_id, 6881)
         .await
         .expect("tracker should respond");
@@ -155,7 +109,6 @@ async fn test_peer_handshake() {
         .map(|p| format!("{}:{}", p.ip(), p.port()))
         .collect();
 
-    // Try to handshake with the first few peers (some may be unreachable)
     let mut handshake_ok = false;
     for addr in peers.iter().take(10) {
         match tokio::time::timeout(
@@ -184,23 +137,12 @@ async fn test_peer_handshake() {
     );
 }
 
-/// **Full end-to-end download.**
-///
-/// Downloads a small, public-domain / Creative-Commons torrent, verifies all
-/// pieces, and checks the resulting file on disk.
-///
-/// Default torrent: *Sintel* (CC-BY, ~129 MB, Blender Foundation).
-/// Override with `BITCRAB_TEST_TORRENT_URL` env var for a different file.
-///
-/// Timeout: **10 minutes** (generous for slower connections).
 #[tokio::test]
-#[ignore] // requires network + slow
+#[ignore]
 async fn test_download_public_domain_torrent() {
-    // --- resolve torrent URL (configurable) ---
     let torrent_url = std::env::var("BITCRAB_TEST_TORRENT_URL")
         .unwrap_or_else(|_| SINTEL_TORRENT_URL.to_string());
 
-    // --- setup ---
     let torrent_dir = TempDir::new().unwrap();
     let output_dir = TempDir::new().unwrap();
 
@@ -218,7 +160,6 @@ async fn test_download_public_domain_torrent() {
         torrent.piece_length,
     );
 
-    // --- get peers ---
     let tracker_resp = tracker::get_peers_with_fallback(&torrent, &peer_id, 6881)
         .await
         .expect("tracker should return peers");
@@ -230,7 +171,6 @@ async fn test_download_public_domain_torrent() {
     assert!(!peers.is_empty(), "need at least one seeder");
     println!("Peers   : {}", peers.len());
 
-    // --- prepare download manager ---
     let output_path = output_dir.path().join(&torrent.name);
     let (mut manager, manager_tx) = DownloadManager::new(
         torrent.pieces.len() as u32,
@@ -241,13 +181,11 @@ async fn test_download_public_domain_torrent() {
         torrent.files.clone(),
     );
 
-    // Spawn manager task
     let manager_handle = tokio::spawn(async move {
         manager.run().await;
         manager
     });
 
-    // Spawn peer download tasks
     let mut tasks = Vec::with_capacity(peers.len());
     for addr in peers {
         let tx = manager_tx.clone();
@@ -264,22 +202,18 @@ async fn test_download_public_domain_torrent() {
         }));
     }
 
-    // Drop our sender so the manager can detect when all peers disconnect
     drop(manager_tx);
 
-    // --- wait for completion ---
-    let timeout = std::time::Duration::from_secs(600); // 10 minutes
+    let timeout = std::time::Duration::from_secs(600);
     let mgr = tokio::time::timeout(timeout, manager_handle)
         .await
         .expect("download timed out — increase timeout or use a smaller torrent")
         .expect("manager task panicked");
 
-    // Abort lingering peer tasks
     for t in &tasks {
         t.abort();
     }
 
-    // --- assertions ---
     assert!(mgr.is_complete(), "all pieces must be downloaded");
     assert!(
         mgr.file_written_successfully(),
@@ -291,7 +225,6 @@ async fn test_download_public_domain_torrent() {
         output_path.display()
     );
 
-    // For single-file torrents, verify the on-disk size matches metadata
     if torrent.files.is_none() {
         let meta =
             std::fs::metadata(&output_path).expect("should be able to stat the downloaded file");
@@ -301,7 +234,6 @@ async fn test_download_public_domain_torrent() {
             "downloaded file size must match torrent metadata"
         );
     } else {
-        // Multi-file: output_path is a directory — check it exists
         assert!(
             output_path.is_dir(),
             "multi-file torrent should produce a directory"

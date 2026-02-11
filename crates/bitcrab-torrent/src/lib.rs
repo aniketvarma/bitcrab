@@ -1,16 +1,10 @@
-//! # BitCrab Torrent
-//!
-//! A `.torrent` file parser for the BitTorrent protocol.
-//!
-//! This crate provides functionality to parse `.torrent` files and extract
-//! metadata such as tracker URLs, file information, and piece hashes.
-
 use bitcrab_bencode::*;
 use sha1::{Digest, Sha1};
 use std::{collections::HashMap, path::PathBuf};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
+/// Custom Error types for torrent file operations
 pub enum TorrentError {
     #[error("Failed to read torrent file: {0}")]
     FileRead(#[from] std::io::Error),
@@ -28,76 +22,56 @@ pub enum TorrentError {
     MissingField(String),
 }
 
-/// Represents a parsed `.torrent` file.
-///
-/// A torrent file contains metadata about files to be distributed,
-/// including piece hashes for verification and tracker information.
+/// Represents the parsed contents of a .torrent file, including metadata and piece information.
 #[derive(Debug, Clone)]
 pub struct TorrentFile {
-    /// URL of the tracker server.
+    /// The primary announce URL for the torrent, used to contact the tracker.
     pub announce: String,
 
-    /// List of backup tracker URLs.
+    /// An optional list of additional announce URLs, which may be used as fallbacks if the primary tracker is unavailable.
     pub announce_list: Vec<String>,
 
-    /// Name of the file or directory.
+    /// The name of the file or directory being shared, as specified in the torrent's info dictionary.
     pub name: String,
 
-    /// Number of bytes in each piece.
+    /// The length of each piece in bytes
     pub piece_length: i64,
 
-    /// SHA1 hashes of each piece (20 bytes each).
+    /// A vector of 20-byte SHA-1 hashes, each representing the hash of a piece of the file(s) being shared.
     pub pieces: Vec<[u8; 20]>,
 
-    /// Total length in bytes (for single-file torrents).
+    /// For single-file torrents, this field contains the length of the file. For multi-file torrents, this field is None and the lengths are specified in the `files` vector.
     pub length: Option<i64>,
 
-    /// List of files (for multi-file torrents).
+    /// For multi-file torrents, this vector contains information about each file, including its length and path. For single-file torrents, this field is None.
     pub files: Option<Vec<FileInfo>>,
 
-    /// SHA1 info hash of the torrent.
+    /// The 20-byte SHA-1 hash of the torrent's info dictionary, used to uniquely identify the torrent and verify piece integrity.
     pub info_hash: [u8; 20],
 }
 
-/// Represents a single file in a multi-file torrent.
 #[derive(Debug, Clone)]
+
+/// This struct contains information of a single file which belongs to a multi file torrent
 pub struct FileInfo {
-    /// Length of the file in bytes.
+    /// length of the file in bytes
     pub length: i64,
 
-    /// Path components for the file (relative to torrent name).
+    /// path of the file
     pub path: PathBuf,
 }
 
 impl TorrentFile {
-    /// Parses a `.torrent` file from the given path.
-    ///
-    /// # Arguments
-    /// * `file_path` - Path to the `.torrent` file
-    ///
-    /// # Returns
-    /// * `Ok(TorrentFile)` - The parsed torrent metadata
-    /// * `Err(TorrentError)` - Error if file reading, parsing, or validation fails
-    ///
-    /// # Example
-    /// ```ignore
-    /// use bitcrab_torrent::TorrentFile;
-    /// use std::path::PathBuf;
-    ///
-    /// let torrent = TorrentFile::from_file(PathBuf::from("example.torrent")).unwrap();
-    /// println!("Tracker: {}", torrent.announce);
-    /// ```
+    /// Parses a bencode format torrent file from the given path and constructs a TorrentFile struct containing the torrent's metadata and piece information.
     pub fn from_file(file_path: PathBuf) -> Result<Self, TorrentError> {
-        // Step 1: Read raw bytes from the .torrent file
-        // Torrent files are bencode-encoded binary data
+        // Read the entire torrent file/directory into memory as bytes
         let file_bytes = std::fs::read(file_path)?;
 
-        // Step 2: Parse the bencode data into a structured BencodeValue
-        // Bencode is the encoding format used by BitTorrent
-        let parsed_bencode = parse_bencode(&file_bytes).map_err(TorrentError::BencodeParse)?;
+        // parse the file bytes into a bencode type(dict in this case) and handle any parsing errors
+        let parsed_bencode =
+            parse_bencode(&file_bytes).map_err(|e| TorrentError::BencodeParse(format!("{}", e)))?;
 
-        // Step 3: Verify the top-level structure is a dictionary
-        // All .torrent files must have a dictionary root
+        // we get the top-level dictionary from the parsed bencode, if it's not a dictionary we return an error since it's an invalid torrent structure
         let dict: &HashMap<String, BencodeValue> = match parsed_bencode.get_dict() {
             Some(d) => d,
             None => {
@@ -107,23 +81,24 @@ impl TorrentFile {
             }
         };
 
-        // Step 4: Extract raw bytes of info dictionary for computing info_hash
-        // The info_hash is SHA1(info_dict_bytes) and is used to identify the torrent
-        let info_bytes = extract_info_bytes(&file_bytes).map_err(TorrentError::BencodeParse)?;
+        // Extract the raw bytes of the info dictionary for hashing
+        let info_bytes = extract_info_bytes(&file_bytes).map_err(|e| TorrentError::BencodeParse(e.to_string()))?;
 
-        // Step 5: Compute SHA1 hash of info dictionary bytes
-        // This 20-byte hash uniquely identifies the torrent across the network
+        //converting info info dict bytes into a fixed size sha-1 hash array of 20 bytes
         let info_hash: [u8; 20] = {
             let mut hasher = Sha1::new();
             hasher.update(&info_bytes);
             hasher.finalize().into()
         };
 
-        // Step 6: Extract tracker URLs (announce and announce-list)
         let (announce, announce_list): (String, Vec<String>) = {
+            // The primary announce URL is determined by the presence of the "announce" field.
+            //If it exists, we use its value as the primary tracker URL.
+            // If it doesn't exist, we look for the "announce-list" field and use the first URL from the list as the primary tracker.
+            //If neither field is present, we return an error indicating that both fields are missing.
+
             let mut trackers = Vec::new();
 
-            // Try 'announce' first
             let primary = if let Some(announce_value) = dict.get("announce") {
                 let announce_bytes = announce_value.get_string().ok_or_else(|| {
                     TorrentError::InvalidStructure("'announce' field is not a string".into())
@@ -134,7 +109,6 @@ impl TorrentFile {
                 None
             };
 
-            // Collect all trackers from announce-list
             if let Some(announce_list_value) = dict.get("announce-list") {
                 if let Some(list) = announce_list_value.get_list() {
                     trackers.extend(
@@ -147,7 +121,6 @@ impl TorrentFile {
                 }
             }
 
-            // Use primary or first from list
             let announce = if let Some(url) = primary {
                 url
             } else if let Some(first) = trackers.first() {
@@ -161,7 +134,10 @@ impl TorrentFile {
             (announce, trackers)
         };
 
-        // Step 7: Get the info dictionary containing file metadata
+
+        // The info dictionary contains critical metadata about the torrent, including the name, piece length, piece hashes, and file information. 
+        //We extract this dictionary from the top-level dictionary and parse its contents to populate the corresponding fields in the TorrentFile struct.
+        // If any required fields are missing or have invalid types, we return an error indicating the specific issue with the torrent structure.
         let info_dict = dict
             .get("info")
             .ok_or_else(|| TorrentError::MissingField("No Info Dict Found".into()))?
@@ -169,10 +145,8 @@ impl TorrentFile {
             .ok_or_else(|| {
                 TorrentError::InvalidStructure("Info key's value is not a dictionary".into())
             })?;
+       
 
-        // Step 8: Extract the torrent name
-        // For single-file torrents: this is the filename
-        // For multi-file torrents: this is the root directory name
         let name: String = {
             let name_bytes = info_dict
                 .get("name")
@@ -184,9 +158,6 @@ impl TorrentFile {
             String::from_utf8(name_bytes.to_vec())?
         };
 
-        // Step 9: Extract piece length
-        // This is the number of bytes in each piece (typically 256KB, 512KB, or 1MB)
-        // All pieces except the last one have this exact size
         let piece_length = {
             info_dict
                 .get("piece length")
@@ -199,10 +170,6 @@ impl TorrentFile {
                 })?
         };
 
-        // Step 10: Extract piece hashes
-        // The "pieces" field is a concatenated string of 20-byte SHA1 hashes
-        // Each hash corresponds to one piece of the file(s)
-        // Used to verify data integrity after downloading each piece
         let pieces: Vec<[u8; 20]> = {
             let hash_bytes = info_dict
                 .get("pieces")
@@ -212,14 +179,12 @@ impl TorrentFile {
                     TorrentError::InvalidStructure("Pieces value is not a string".into())
                 })?;
 
-            // Validate that total length is a multiple of 20 bytes
             if hash_bytes.len() % 20 != 0 {
                 return Err(TorrentError::InvalidStructure(
                     "Each piece hash should be of 20 bytes each".into(),
                 ));
             }
 
-            // Split the byte string into individual 20-byte hash arrays
             hash_bytes
                 .chunks(20)
                 .map(|chunk| {
@@ -230,11 +195,7 @@ impl TorrentFile {
                 .collect()
         };
 
-        // Step 11: Handle single-file vs multi-file torrents
-        // Single-file torrent: has "length" field (total file size in bytes)
-        // Multi-file torrent: has "files" field (list of file info dictionaries)
         if info_dict.get("length").is_some() {
-            // Single-file torrent: extract the file length
             let length = info_dict
                 .get("length")
                 .unwrap()
@@ -254,7 +215,6 @@ impl TorrentFile {
                 info_hash,
             })
         } else {
-            // Multi-file torrent: extract the list of files
             let list = info_dict
                 .get("files")
                 .ok_or_else(|| TorrentError::MissingField("Files key not found".into()))?
@@ -263,7 +223,6 @@ impl TorrentFile {
                     TorrentError::InvalidStructure("Files value is not a list".into())
                 })?;
 
-            // Parse each file entry in the files list
             let files: Vec<FileInfo> = list
                 .iter()
                 .map(|item| {
@@ -271,7 +230,6 @@ impl TorrentFile {
                         TorrentError::InvalidStructure("File entry is not a dictionary".into())
                     })?;
 
-                    // Extract file length in bytes
                     let length = file_dict
                         .get("length")
                         .ok_or_else(|| TorrentError::MissingField("File missing length".into()))?
@@ -280,8 +238,6 @@ impl TorrentFile {
                             TorrentError::InvalidStructure("File length is not an integer".into())
                         })?;
 
-                    // Extract file path as a list of path components
-                    // e.g., ["subdir", "file.txt"] -> "subdir/file.txt"
                     let path_list = file_dict
                         .get("path")
                         .ok_or_else(|| TorrentError::MissingField("File missing path".into()))?
@@ -290,7 +246,6 @@ impl TorrentFile {
                             TorrentError::InvalidStructure("File path is not a list".into())
                         })?;
 
-                    // Join path components into a PathBuf
                     let path: PathBuf = path_list
                         .iter()
                         .map(|p| {
@@ -322,6 +277,10 @@ impl TorrentFile {
         }
     }
 
+
+    /// Calculates the total size of the torrent in bytes.
+    ///  For single-file torrents, it returns the length of the file.
+    ///  For multi-file torrents, it sums the lengths of all files in the `files` vector and returns the total.
     pub fn total_size(&self) -> i64 {
         if let Some(i) = self.length {
             i

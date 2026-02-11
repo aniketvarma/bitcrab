@@ -1,8 +1,3 @@
-//! # Download Manager
-//!
-//! Coordinates piece distribution across multiple peer workers.
-//! Handles piece assignment, verification, timeout, and file writing.
-
 use bitcrab_torrent::FileInfo;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -10,8 +5,10 @@ use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, error, info, warn};
 
-/// Errors that can occur during download management
 #[derive(Error, Debug)]
+
+/// Represents errors that can occur in the DownloadManager.
+///  such as file creation failures or missing pieces during the file writing process.
 pub enum ManagerError {
     #[error("Failed to create file: {0}")]
     FileCreate(#[from] std::io::Error),
@@ -20,27 +17,19 @@ pub enum ManagerError {
     MissingPiece(u32),
 }
 
-/// Standard block size for piece requests (16 KB)
-pub const BLOCK_SIZE: u32 = 16 * 1024; // 16 KB
+pub const BLOCK_SIZE: u32 = 16 * 1024;
 
 #[cfg(test)]
 mod tests;
 
-/// Represents which pieces a peer has available.
-///
-/// Uses a compact bit representation where each bit indicates
-/// whether the peer has the piece at that index.
 #[derive(Debug, Clone)]
+
+/// Represents a bitfield, which is a compact way to track which pieces of a torrent have been downloaded.
+/// Each bit in the bitfield corresponds to a piece, where a value of 1 indicates that the piece is available and 0 indicates that it is not.
+/// The `has_piece` method allows checking if a specific piece is available by calculating the corresponding byte and bit positions in the underlying vector of bytes.
 pub struct Bitfield(pub Vec<u8>);
 
 impl Bitfield {
-    /// Checks if the peer has the specified piece.
-    ///
-    /// # Arguments
-    /// * `index` - Piece index to check
-    ///
-    /// # Returns
-    /// `true` if peer has the piece, `false` otherwise
     pub fn has_piece(&self, index: usize) -> bool {
         let byte_index = index / 8;
         let bit_index_in_byte = 7 - (index % 8);
@@ -53,17 +42,18 @@ impl Bitfield {
     }
 }
 
-/// Represents a piece download assignment for a peer.
 #[derive(Debug)]
+/// Represents a job for downloading a specific piece of a torrent.
 pub struct PieceJob {
-    /// Index of the piece to download
+    /// The index of the piece to be downloaded.
     pub piece_index: u32,
-    /// Length of this piece in bytes (last piece may be smaller)
+    /// The length of the piece in bytes.
     pub piece_length: u32,
 }
 
-/// Messages sent from peer workers to the download manager.
 #[derive(Debug)]
+
+/// Represents messages that can be sent from peers to the DownloadManager, including requests for piece jobs and submissions of completed pieces.
 pub enum PeerToManagerMsg {
     RequestJob {
         bitfield: Bitfield,
@@ -76,43 +66,38 @@ pub enum PeerToManagerMsg {
         reply_channel: oneshot::Sender<bool>,
     },
 }
-
-/// Manages piece distribution across peer workers.
-///
-/// Coordinates downloading by:
-/// - Assigning pieces to available peers based on their bitfield
-/// - Tracking in-progress pieces with timestamps for timeout detection
-/// - Verifying downloaded pieces against SHA1 hashes
-/// - Requeuing failed or stale pieces
-/// - Writing completed pieces to disk
+/// The DownloadManager is responsible for managing the state of the torrent download, including tracking pending and in-progress pieces, verifying completed pieces, and writing the final file to disk once all pieces have been downloaded.
+/// It maintains a list of pending pieces that need to be downloaded, a map of in-progress pieces with their start times for timeout handling, and a map of completed pieces with their data.
+/// The manager also handles incoming messages from peers, assigning piece jobs based on the peer's bitfield and verifying submitted pieces against their expected hashes before saving them. Once all pieces are downloaded, it writes the complete file to disk, handling both single-file and multi-file torrents.
 pub struct DownloadManager {
-    /// Pieces waiting to be downloaded
+    /// Piece indices waiting to be downloaded.
     pending_pieces: Vec<u32>,
-    /// Pieces currently being downloaded (track timestamp for timeout)
+    /// Pieces currently being downloaded, mapped to when they started.
     in_progress: HashMap<u32, std::time::Instant>,
-    /// Completed pieces count
+    /// Number of pieces downloaded so far.
     completed: u32,
-    /// Storage for downloaded pieces
+    /// Downloaded piece data, keyed by piece index.
     pieces: HashMap<u32, Vec<u8>>,
-    /// Total number of pieces
+    /// Total number of pieces in the torrent.
     total_pieces: u32,
-    /// Standard piece length (from torrent metadata)
+    /// Size of each piece in bytes.
     piece_length: u32,
-    /// Total file size (to calculate last piece length)
+    /// Total file size in bytes.
     total_size: u64,
-    /// Piece hashes for verification
+    /// Expected SHA-1 hash for each piece, used for verification.
     piece_hashes: Vec<[u8; 20]>,
-    /// Channel to receive messages from peers
+    /// Channel to receive messages from peers.
     rx: mpsc::Receiver<PeerToManagerMsg>,
-    /// Output file path (or directory path for multi-file)
+    /// Where to write the downloaded file(s).
     output_path: PathBuf,
-    /// File list for multi-file torrents (None for single-file)
+    /// File layout info for multi-file torrents.
     file_info: Option<Vec<FileInfo>>,
-    /// Track if file was successfully written
+    /// Whether the final file write succeeded.
     file_write_success: bool,
 }
 
 impl DownloadManager {
+    /// Creates a new DownloadManager and returns it along with a sender for peers to communicate.
     pub fn new(
         total_pieces: u32,
         piece_length: u32,
@@ -121,7 +106,9 @@ impl DownloadManager {
         output_path: PathBuf,
         file_info: Option<Vec<FileInfo>>,
     ) -> (Self, mpsc::Sender<PeerToManagerMsg>) {
+        // All pieces start as pending.
         let pending_pieces: Vec<u32> = (0..total_pieces).collect();
+        // Create a channel for peers to send messages to the manager.
         let (tx, rx) = mpsc::channel(100);
 
         let manager = DownloadManager {
@@ -139,33 +126,25 @@ impl DownloadManager {
             file_write_success: false,
         };
 
+        // Return the manager and the sender so peers can talk to it.
         (manager, tx)
     }
 
-    /// Main event loop for download management.
-    ///
-    /// # Workflow
-    /// 1. Listen for peer messages (job requests, piece submissions)
-    /// 2. Assign pieces to peers based on their bitfield
-    /// 3. Verify and save completed pieces (with bounds and length validation)
-    /// 4. Check every 10 seconds for stale pieces (timeout)
-    /// 5. Write file(s) to disk when complete and exit loop
-    /// 6. Return None for job requests after completion to signal peer exit
-    ///
-    /// # Timeout Strategy
-    /// tokio::select! checks:
-    /// - Incoming messages from peers
-    /// - 10-second interval timer for requeue checks (30s timeout per piece)
-    /// - Exits when download completes and file written
+    /// Main event loop. Listens for peer messages and periodically reassigns
+    /// pieces from peers that are taking too long. Exits when all pieces are
+    /// downloaded or all peers disconnect.
     pub async fn run(&mut self) {
+        // Every 10s, check for pieces that peers took but never finished.
         let mut requeue_interval = tokio::time::interval(std::time::Duration::from_secs(10));
 
         loop {
+            // Race two futures: recv() listening for peer messages, and tick() firing every 10s.
+            // Whichever completes first runs its branch; the other is dropped and recreated next loop.
             tokio::select! {
                 Some(msg) = self.rx.recv() => {
                     match msg {
+                        // Peer is asking for a piece to download.
                         PeerToManagerMsg::RequestJob { bitfield, reply_channel } => {
-                            // If download is complete, return None to signal workers to exit
                             let job = if self.is_complete() {
                                 None
                             } else {
@@ -174,11 +153,12 @@ impl DownloadManager {
                             let _ = reply_channel.send(job);
                         }
 
+                        // Peer finished downloading a piece, verify and store it.
                         PeerToManagerMsg::SubmitPiece { piece_index, data, reply_channel } => {
                             let is_valid = self.verify_and_save_piece(piece_index, data);
                             let _ = reply_channel.send(is_valid);
 
-                            // Exit loop when download completes
+                            // If that was the last piece, write to disk and we're done.
                             if self.is_complete() {
                                 info!("All pieces downloaded");
                                 info!("Writing file to disk");
@@ -198,125 +178,104 @@ impl DownloadManager {
                     }
                 }
 
+                // Reclaim pieces stuck in progress for too long (dead/slow peers).
                 _ = requeue_interval.tick() => {
-                    // Requeue stale pieces every 10 seconds
-                    if !self.is_complete() {
-                        self.requeue_stale_pieces(30);
-                    }
+                    self.requeue_stale_pieces(30);
                 }
 
+                // All peer senders dropped, no one left to talk to.
                 else => {
-                    // All channels closed, exit
                     break;
                 }
             }
         }
     }
 
-    /// Assigns a piece to a peer based on availability.
-    ///
-    /// # Selection Algorithm
-    /// 1. Find first pending piece that peer has (from bitfield)
-    /// 2. Remove from pending queue
-    /// 3. Add to in-progress with current timestamp
-    /// 4. Calculate piece length (last piece may be smaller)
-    ///
-    /// # Returns
-    /// Some(PieceJob) if assignment successful, None if no suitable piece
+    /// Find a pending piece that the peer has, then transition it from pending to in_progress.
     fn assign_piece(&mut self, bitfield: &Bitfield) -> Option<PieceJob> {
-        // Find first pending piece that peer has
+        // Find the first pending piece that this peer has.
         let piece_index = self
             .pending_pieces
             .iter()
             .find(|&&idx| bitfield.has_piece(idx as usize))
             .copied()?;
 
-        // Remove from pending and mark as in-progress with timestamp
+        // Remove this piece from pending.
         self.pending_pieces.retain(|&x| x != piece_index);
+        // Mark it as in progress with a timestamp.
         self.in_progress
             .insert(piece_index, std::time::Instant::now());
 
-        // Calculate piece length (last piece might be smaller)
+        // Calculate the actual piece size (last piece might be smaller).
         let piece_length = if piece_index == self.total_pieces - 1 {
-            // Last piece: total_size - (all previous pieces)
             let last_piece_size = self.total_size - (piece_index as u64 * self.piece_length as u64);
             last_piece_size as u32
         } else {
             self.piece_length
         };
 
+        // Return the job for the peer to download.
         Some(PieceJob {
             piece_index,
             piece_length,
         })
     }
 
-    /// Verifies piece integrity and stores if valid.
-    ///
-    /// # Verification Process
-    /// 1. Check if piece already completed (prevent duplicates)
-    /// 2. Validate piece index is within bounds (security check)
-    /// 3. Validate data length matches expected piece length
-    /// 4. Calculate SHA1 hash of downloaded data
-    /// 5. Compare with expected hash from .torrent
-    /// 6. If match: save piece and increment counter
-    /// 7. If mismatch: requeue piece for retry
-    ///
-    /// # Returns
-    /// true if piece is valid, false otherwise
+
+    
+    /// Verify a piece against its hash and store it if valid. Returns whether it was accepted.
     fn verify_and_save_piece(&mut self, piece_index: u32, data: Vec<u8>) -> bool {
-        // Skip if already completed (prevent duplicate counting)
+        // If we already have this piece, nothing to do.
         if self.pieces.contains_key(&piece_index) {
             return true;
         }
 
-        // Validate piece index is within bounds
+        // Check the piece index is valid.
         if piece_index as usize >= self.piece_hashes.len() {
             warn!(
                 piece_index,
-                max = self.piece_hashes.len() - 1,
+                max = self.piece_hashes.len() - 1, // highest valid piece index
                 "Invalid piece index"
             );
             return false;
         }
 
-        // Calculate expected piece length for validation
+        // Calculate what this piece's size should be.
         let expected_length = if piece_index == self.total_pieces - 1 {
-            // Last piece may be smaller
             let last_piece_size = self.total_size - (piece_index as u64 * self.piece_length as u64);
             last_piece_size as usize
         } else {
             self.piece_length as usize
         };
 
-        // Validate data length matches expected
+        // Check the data size matches what we expect.
         if data.len() != expected_length {
             warn!(
                 piece_index,
                 got = data.len(),
-                expected = expected_length,
+                expected = expected_length, // what we expected to receive
                 "Piece has wrong length"
             );
+            // Piece failed size check, give it back to pending.
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);
             return false;
         }
 
-        // Calculate hash of downloaded data
+        // Compute SHA-1 hash of the data.
         use sha1::{Digest, Sha1};
         let mut hasher = Sha1::new();
         hasher.update(&data);
         let hash: [u8; 20] = hasher.finalize().into();
 
-        // Compare with expected hash
         let expected_hash = &self.piece_hashes[piece_index as usize];
 
+        // Check if the hash matches. If yes, store it. If no, requeue it.
         if &hash == expected_hash {
-            // Hash matches - piece is valid
+            // Hash is good, piece is valid.
             self.in_progress.remove(&piece_index);
             self.completed += 1;
 
-            // Save piece data
             self.pieces.insert(piece_index, data);
 
             info!(
@@ -328,7 +287,7 @@ impl DownloadManager {
 
             true
         } else {
-            // Hash mismatch - put piece back in queue
+            // Hash mismatch, data is corrupted. Put it back in pending.
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);
 
@@ -338,23 +297,15 @@ impl DownloadManager {
         }
     }
 
-    /// Assembles downloaded pieces into complete file or multi-file structure.
-    ///
-    /// # Process
-    /// Single-file: Write all pieces sequentially to one file
-    /// Multi-file: Split pieces across files based on byte offsets, create directory structure
-    ///
-    /// Pieces are stored as HashMap during download,
-    /// then written in correct order to produce final file(s).
+    /// Write all downloaded pieces to disk. Single file or multiple files depending on torrent type.
     pub fn write_to_file(&self, file_path: &std::path::Path) -> Result<(), ManagerError> {
         use std::io::Write;
 
-        // Check if this is a multi-file torrent
+        // Multi-file torrent: delegate to write_multifile.
         if let Some(files) = &self.file_info {
-            // Multi-file torrent: create directory and split pieces
             self.write_multifile(file_path, files)?;
         } else {
-            // Single-file torrent: write all pieces to one file
+            // Single file: write all pieces sequentially.
             use std::fs::File;
             let mut file = File::create(file_path)?;
 
@@ -372,7 +323,7 @@ impl DownloadManager {
         Ok(())
     }
 
-    /// Writes multi-file torrent by splitting pieces across multiple files.
+    /// Write multiple files. Concatenate all pieces, then split into individual files.
     fn write_multifile(
         &self,
         base_dir: &std::path::Path,
@@ -382,10 +333,9 @@ impl DownloadManager {
         use std::fs::File;
         use std::io::Write;
 
-        // Create base directory
         fs::create_dir_all(base_dir)?;
 
-        // Collect all piece data into one buffer
+        // Combine all pieces into one big buffer.
         let mut all_data = Vec::new();
         for i in 0..self.total_pieces {
             if let Some(piece_data) = self.pieces.get(&i) {
@@ -395,20 +345,20 @@ impl DownloadManager {
             }
         }
 
-        // Split data across files
+        // Split the data according to file layout.
         let mut offset = 0usize;
         for file_info in files {
             let file_path = base_dir.join(&file_info.path);
 
-            // Create parent directories if needed
+            // Create parent directories if needed.
             if let Some(parent) = file_path.parent() {
                 fs::create_dir_all(parent)?;
             }
 
-            // Write this file's portion of data
             let file_len = file_info.length as usize;
             let end = offset + file_len;
 
+            // Sanity check: make sure we have enough data.
             if end > all_data.len() {
                 return Err(ManagerError::FileCreate(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
@@ -421,6 +371,7 @@ impl DownloadManager {
                 )));
             }
 
+            // Write this file's chunk.
             let mut file = File::create(&file_path)?;
             file.write_all(&all_data[offset..end])?;
             file.flush()?;
@@ -431,21 +382,20 @@ impl DownloadManager {
         Ok(())
     }
 
-    /// Check if download is complete
     pub fn is_complete(&self) -> bool {
         self.completed == self.total_pieces
     }
 
-    /// Check if file was successfully written to disk
     pub fn file_written_successfully(&self) -> bool {
         self.file_write_success
     }
 
-    /// Requeue pieces that have been in progress too long (timeout)
+    /// Find pieces that have been in progress for too long and move them back to pending.
     pub fn requeue_stale_pieces(&mut self, timeout_secs: u64) {
         let now = std::time::Instant::now();
         let timeout = std::time::Duration::from_secs(timeout_secs);
 
+        // Collect piece indices that took too long.
         let stale: Vec<u32> = self
             .in_progress
             .iter()
@@ -453,6 +403,7 @@ impl DownloadManager {
             .map(|(&idx, _)| idx)
             .collect();
 
+        // Move them back to pending so another peer can try.
         for piece_index in stale {
             self.in_progress.remove(&piece_index);
             self.pending_pieces.push(piece_index);

@@ -1,10 +1,4 @@
-//! Unit tests for the tracker crate
-
 use super::*;
-
-// ============================================================================
-// Tests for generate_peer_id()
-// ============================================================================
 
 #[test]
 fn test_generate_peer_id_length() {
@@ -31,20 +25,15 @@ fn test_generate_peer_id_uniqueness() {
 #[test]
 fn test_generate_peer_id_alphanumeric_suffix() {
     let peer_id = generate_peer_id();
-    let suffix = &peer_id[8..]; // After "-AV0001-"
+    let suffix = &peer_id[8..];
     assert!(
         suffix.chars().all(|c| c.is_alphanumeric()),
         "Suffix should only contain alphanumeric characters"
     );
 }
 
-// ============================================================================
-// Tests for build_tracker_url()
-// ============================================================================
-
 #[test]
 fn test_build_tracker_url_basic() {
-    // Create a mock TorrentFile for testing
     let torrent = create_mock_torrent("http://tracker.example.com/announce");
     let peer_id = "-AV0001-123456789012";
     let port = 6881;
@@ -65,7 +54,6 @@ fn test_build_tracker_url_basic() {
 
 #[test]
 fn test_build_tracker_url_with_existing_query_params() {
-    // Tracker URL already has query parameters
     let torrent = create_mock_torrent("http://tracker.example.com/announce?passkey=abc123");
     let peer_id = "-AV0001-123456789012";
     let port = 6881;
@@ -73,22 +61,14 @@ fn test_build_tracker_url_with_existing_query_params() {
 
     let url = build_tracker_url(&torrent, peer_id, port, left).unwrap();
 
-    // Should use '&' instead of '?' since URL already has query params
     assert!(url.contains("?passkey=abc123&info_hash="));
 }
 
-// ============================================================================
-// Tests for parse_tracker_response()
-// ============================================================================
-
 #[test]
 fn test_parse_tracker_response_valid() {
-    // Create a valid tracker response in bencode
-    // d8:intervali1800e5:peers6:<6 bytes for one peer>e
     let mut response_data = b"d8:intervali1800e5:peers6:".to_vec();
-    // Add one peer: IP 192.168.1.1, port 6881
-    response_data.extend_from_slice(&[192, 168, 1, 1]); // IP
-    response_data.extend_from_slice(&6881u16.to_be_bytes()); // Port
+    response_data.extend_from_slice(&[192, 168, 1, 1]);
+    response_data.extend_from_slice(&6881u16.to_be_bytes());
     response_data.push(b'e');
 
     let bencode = parse_bencode(&response_data).unwrap();
@@ -103,10 +83,8 @@ fn test_parse_tracker_response_valid() {
 #[test]
 fn test_parse_tracker_response_multiple_peers() {
     let mut response_data = b"d8:intervali900e5:peers12:".to_vec();
-    // Peer 1: 10.0.0.1:6881
     response_data.extend_from_slice(&[10, 0, 0, 1]);
     response_data.extend_from_slice(&6881u16.to_be_bytes());
-    // Peer 2: 10.0.0.2:6882
     response_data.extend_from_slice(&[10, 0, 0, 2]);
     response_data.extend_from_slice(&6882u16.to_be_bytes());
     response_data.push(b'e');
@@ -135,13 +113,12 @@ fn test_parse_tracker_response_empty_peers() {
 
 #[test]
 fn test_parse_tracker_response_default_interval() {
-    // Response without interval field
     let response_data = b"d5:peers0:e";
 
     let bencode = parse_bencode(response_data).unwrap();
     let tracker_response = parse_tracker_response(&bencode).unwrap();
 
-    assert_eq!(tracker_response.interval, 1800); // Default value
+    assert_eq!(tracker_response.interval, 1800);
 }
 
 #[test]
@@ -159,7 +136,6 @@ fn test_parse_tracker_response_failure_reason() {
 
 #[test]
 fn test_parse_tracker_response_invalid_peers_length() {
-    // Peers length is 7, which is not divisible by 6
     let response_data = b"d8:intervali1800e5:peers7:1234567e";
 
     let bencode = parse_bencode(response_data).unwrap();
@@ -185,10 +161,6 @@ fn test_parse_tracker_response_missing_peers() {
         TrackerError::ParseResponse(_)
     ));
 }
-
-// ============================================================================
-// Tests for Peer struct
-// ============================================================================
 
 #[test]
 fn test_peer_equality() {
@@ -220,18 +192,13 @@ fn test_peer_debug() {
     assert!(debug_str.contains("6881"));
 }
 
-// ============================================================================
-// Helper functions for tests
-// ============================================================================
-
-/// Creates a mock TorrentFile for testing tracker URL building
 fn create_mock_torrent(announce_url: &str) -> TorrentFile {
     TorrentFile {
         announce: announce_url.to_string(),
         announce_list: vec![],
         name: "test_file.txt".to_string(),
         piece_length: 16384,
-        pieces: vec![[0u8; 20]], // One piece with zeros
+        pieces: vec![[0u8; 20]],
         length: Some(1024),
         files: None,
         info_hash: [

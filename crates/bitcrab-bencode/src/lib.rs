@@ -1,50 +1,48 @@
-//! # BitCrab Bencode
-//!
-//! A bencode parser for the BitTorrent protocol.
-//!
-//! Bencode is the encoding used by the BitTorrent protocol for storing and
-//! transmitting loosely structured data. It supports four data types:
-//! - Integers
-//! - Byte strings
-//! - Lists
-//! - Dictionaries
-//!
-//! # Example
-//!
-//! ```
-//! use bitcrab_bencode::parse_bencode;
-//!
-//! let data = b"d3:fooi42ee";
-//! let value = parse_bencode(data).unwrap();
-//! ```
-
 pub use std::collections::HashMap;
+use thiserror::Error;
 
-/// Represents a bencode value.
-///
-/// Bencode supports four data types which map to Rust types as follows:
-/// - `Integer(i64)` - A signed 64-bit integer
-/// - `String(Vec<u8>)` - A byte string (not necessarily valid UTF-8)
-/// - `List(Vec<BencodeValue>)` - An ordered list of values
-/// - `Dict(HashMap<String, BencodeValue>)` - A dictionary with string keys
+/// All errors that can occur while parsing bencode data.
+#[derive(Error, Debug)]
+pub enum BencodeError {
+    #[error("Unexpected end of data")]
+    UnexpectedEnd,
+
+    #[error("Invalid bencode format at position {0}")]
+    InvalidFormat(usize),
+
+    #[error("Missing '{0}' terminator")]
+    MissingTerminator(String),
+
+    #[error("Invalid UTF-8: {0}")]
+    InvalidUtf8(String),
+
+    #[error("Invalid integer")]
+    InvalidInteger,
+
+    #[error("Invalid or out-of-bounds string length")]
+    InvalidStringLength,
+
+    #[error("Dictionary key must be a valid UTF-8 string")]
+    InvalidDictKey,
+
+    #[error("Missing 'info' dictionary in torrent file")]
+    MissingInfoDict,
+
+    #[error("Torrent file must start with a dictionary")]
+    InvalidStructure,
+}
+
+/// Represents a parsed bencode value — can be an integer, byte string, list, or dict.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BencodeValue {
-    /// A signed 64-bit integer.
     Integer(i64),
-    /// A byte string (raw bytes, not necessarily valid UTF-8).
     String(Vec<u8>),
-    /// An ordered list of bencode values.
     List(Vec<BencodeValue>),
-    /// A dictionary mapping string keys to bencode values.
     Dict(HashMap<String, BencodeValue>),
 }
 
 impl BencodeValue {
-    /// Returns the integer value if this is an `Integer` variant.
-    ///
-    /// # Returns
-    /// - `Some(i64)` if this is an integer
-    /// - `None` otherwise
+    /// Returns the inner integer if this value is an Integer, otherwise None.
     pub fn get_integer(&self) -> Option<i64> {
         if let BencodeValue::Integer(i) = self {
             Some(*i)
@@ -53,11 +51,7 @@ impl BencodeValue {
         }
     }
 
-    /// Returns a reference to the byte string if this is a `String` variant.
-    ///
-    /// # Returns
-    /// - `Some(&[u8])` if this is a string
-    /// - `None` otherwise
+    /// Returns the inner bytes if this value is a String, otherwise None.
     pub fn get_string(&self) -> Option<&[u8]> {
         if let BencodeValue::String(s) = self {
             Some(s)
@@ -66,11 +60,7 @@ impl BencodeValue {
         }
     }
 
-    /// Returns a reference to the list if this is a `List` variant.
-    ///
-    /// # Returns
-    /// - `Some(&[BencodeValue])` if this is a list
-    /// - `None` otherwise
+    /// Returns the inner slice if this value is a List, otherwise None.
     pub fn get_list(&self) -> Option<&[BencodeValue]> {
         if let BencodeValue::List(l) = self {
             Some(l)
@@ -79,11 +69,7 @@ impl BencodeValue {
         }
     }
 
-    /// Returns a reference to the dictionary if this is a `Dict` variant.
-    ///
-    /// # Returns
-    /// - `Some(&HashMap<String, BencodeValue>)` if this is a dictionary
-    /// - `None` otherwise
+    /// Returns the inner map if this value is a Dict, otherwise None.
     pub fn get_dict(&self) -> Option<&HashMap<String, BencodeValue>> {
         if let BencodeValue::Dict(d) = self {
             Some(d)
@@ -93,98 +79,57 @@ impl BencodeValue {
     }
 }
 
-/// Parses bencode data and returns the parsed value.
-///
-/// This is the main entry point for parsing bencode data.
-///
-/// # Arguments
-/// * `data` - A byte slice containing the bencode data
-///
-/// # Returns
-/// * `Ok(BencodeValue)` - The parsed bencode value
-/// * `Err(String)` - An error message if parsing fails
-///
-/// # Example
-/// ```
-/// use bitcrab_bencode::parse_bencode;
-///
-/// let value = parse_bencode(b"i42e").unwrap();
-/// assert_eq!(value.get_integer(), Some(42));
-/// ```
-pub fn parse_bencode(data: &[u8]) -> Result<BencodeValue, String> {
+/// Entry point — parse a full bencode buffer starting from position 0.
+pub fn parse_bencode(data: &[u8]) -> Result<BencodeValue, BencodeError> {
     let (value, _pos) = parse_bencode_recursive(data, 0)?;
     Ok(value)
 }
 
-/// Recursively parses bencode data starting at a given position.
-///
-/// # Arguments
-/// * `data` - A byte slice containing the bencode data
-/// * `pos` - The position to start parsing from
-///
-/// # Returns
-/// * `Ok((BencodeValue, usize))` - The parsed value and the position after parsing
-/// * `Err(String)` - An error message if parsing fails
-pub fn parse_bencode_recursive(data: &[u8], pos: usize) -> Result<(BencodeValue, usize), String> {
+/// Recursively parse a single bencode value starting at `pos`.
+/// Returns the parsed value and the position after it.
+pub fn parse_bencode_recursive(data: &[u8], pos: usize) -> Result<(BencodeValue, usize), BencodeError> {
     if pos >= data.len() {
-        return Err("Unexpected end of data".to_string());
+        return Err(BencodeError::UnexpectedEnd);
     }
 
+    // Check the first byte to decide what type comes next: i=integer, l=list, d=dict, digit=string.
     match data[pos] {
         b'i' => parse_integer(data, pos),
         b'l' => parse_list(data, pos),
         b'd' => parse_dict(data, pos),
         b'0'..=b'9' => parse_string(data, pos),
-        _ => Err(format!("Invalid bencode format at position {}", pos)),
+        _ => Err(BencodeError::InvalidFormat(pos)),
     }
 }
 
-/// Parses a bencode integer starting at the given position.
-///
-/// Format: `i<number>e` (e.g., `i42e` for 42, `i-3e` for -3)
-///
-/// # Arguments
-/// * `data` - A byte slice containing the bencode data
-/// * `pos` - The position of the 'i' character
-///
-/// # Returns
-/// * `Ok((BencodeValue::Integer, usize))` - The parsed integer and position after 'e'
-/// * `Err(String)` - An error message if parsing fails
-pub fn parse_integer(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), String> {
+/// Parse a bencode integer. Format: i<number>e
+pub fn parse_integer(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), BencodeError> {
     pos += 1; // skip 'i'
-    let e_pos = find_byte(data, b'e', pos).ok_or_else(|| "Missing 'e' for integer".to_string())?;
+    let e_pos = find_byte(data, b'e', pos)
+        .ok_or_else(|| BencodeError::MissingTerminator("e".to_string()))?;
     let int_str = std::str::from_utf8(&data[pos..e_pos])
-        .map_err(|_| "Invalid UTF-8 in integer".to_string())?;
+        .map_err(|e| BencodeError::InvalidUtf8(e.to_string()))?;
 
     let number = int_str
         .parse::<i64>()
-        .map_err(|_| "Invalid integer format".to_string())?;
+        .map_err(|_| BencodeError::InvalidInteger)?;
     Ok((BencodeValue::Integer(number), e_pos + 1))
 }
 
-/// Parses a bencode string starting at the given position.
-///
-/// Format: `<length>:<contents>` (e.g., `4:spam` for "spam")
-///
-/// # Arguments
-/// * `data` - A byte slice containing the bencode data
-/// * `pos` - The position of the first digit of the length
-///
-/// # Returns
-/// * `Ok((BencodeValue::String, usize))` - The parsed string and position after it
-/// * `Err(String)` - An error message if parsing fails
-pub fn parse_string(data: &[u8], pos: usize) -> Result<(BencodeValue, usize), String> {
-    let colon_pos =
-        find_byte(data, b':', pos).ok_or_else(|| "Missing ':' for string".to_string())?;
+/// Parse a bencode string. Format: <length>:<bytes>
+pub fn parse_string(data: &[u8], pos: usize) -> Result<(BencodeValue, usize), BencodeError> {
+    // Find the colon separating the length from the content.
+    let colon_pos = find_byte(data, b':', pos)
+        .ok_or_else(|| BencodeError::MissingTerminator(":".to_string()))?;
     let len_str = std::str::from_utf8(&data[pos..colon_pos])
-        .map_err(|e| format!("Invalid String length:{}", e))?;
+        .map_err(|e| BencodeError::InvalidUtf8(e.to_string()))?;
     let len = len_str
         .parse::<usize>()
-        .map_err(|_| "Invalid string length".to_string())?;
+        .map_err(|_| BencodeError::InvalidStringLength)?;
     let string_start = colon_pos + 1;
     let string_end = string_start + len;
     if string_end > data.len() {
-        return Err("String length exceeds data length".to_string());
+        return Err(BencodeError::InvalidStringLength);
     }
 
     let string_bytes = &data[string_start..string_end];
@@ -192,22 +137,13 @@ pub fn parse_string(data: &[u8], pos: usize) -> Result<(BencodeValue, usize), St
     Ok((BencodeValue::String(string_bytes.to_vec()), string_end))
 }
 
-/// Parses a bencode list starting at the given position.
-///
-/// Format: `l<contents>e` (e.g., `li1ei2ee` for [1, 2])
-///
-/// # Arguments
-/// * `data` - A byte slice containing the bencode data
-/// * `pos` - The position of the 'l' character
-///
-/// # Returns
-/// * `Ok((BencodeValue::List, usize))` - The parsed list and position after 'e'
-/// * `Err(String)` - An error message if parsing fails
-pub fn parse_list(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), String> {
+/// Parse a bencode list. Format: l<items>e
+pub fn parse_list(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), BencodeError> {
     pos += 1; // skip 'l'
 
     let mut list: Vec<BencodeValue> = Vec::new();
 
+    // Parse items until we hit 'e'.
     while data[pos] != b'e' {
         let (value, new_pos) = parse_bencode_recursive(data, pos)?;
         list.push(value);
@@ -217,28 +153,19 @@ pub fn parse_list(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), 
     Ok((BencodeValue::List(list), pos + 1))
 }
 
-/// Parses a bencode dictionary starting at the given position.
-///
-/// Format: `d<key><value>...e` (e.g., `d3:fooi42ee` for {"foo": 42})
-/// Keys must be strings and appear in sorted order.
-///
-/// # Arguments
-/// * `data` - A byte slice containing the bencode data
-/// * `pos` - The position of the 'd' character
-///
-/// # Returns
-/// * `Ok((BencodeValue::Dict, usize))` - The parsed dictionary and position after 'e'
-/// * `Err(String)` - An error message if parsing fails
-pub fn parse_dict(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), String> {
+/// Parse a bencode dictionary. Format: d<key><value>...e
+/// Keys are always strings; values can be any bencode type.
+pub fn parse_dict(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), BencodeError> {
     pos += 1; // skip 'd'
     let mut dict: HashMap<String, BencodeValue> = HashMap::new();
 
     while data[pos] != b'e' {
+        // Keys are always bencode strings.
         let (key_value, new_pos) = parse_string(data, pos)?;
         let key = if let BencodeValue::String(v) = key_value {
-            String::from_utf8(v).map_err(|_| "Dict key must be a valid utf-8 string".to_string())?
+            String::from_utf8(v).map_err(|_| BencodeError::InvalidDictKey)?
         } else {
-            return Err("Dictionary key must be string".to_string());
+            return Err(BencodeError::InvalidDictKey);
         };
 
         let (value, latest_pos) = parse_bencode_recursive(data, new_pos)?;
@@ -249,74 +176,44 @@ pub fn parse_dict(data: &[u8], mut pos: usize) -> Result<(BencodeValue, usize), 
     Ok((BencodeValue::Dict(dict), pos + 1))
 }
 
-/// Finds the position of a target byte in the data starting from a given position.
-///
-/// # Arguments
-/// * `data` - The byte slice to search in
-/// * `target` - The byte to find
-/// * `start` - The position to start searching from
-///
-/// # Returns
-/// * `Some(usize)` - The absolute position of the target byte
-/// * `None` - If the target byte is not found
+/// Find the first occurrence of `target` byte starting at `start`.
+/// Returns the absolute position in `data`, or None if not found.
 pub fn find_byte(data: &[u8], target: u8, start: usize) -> Option<usize> {
     let data = &data[start..];
     let byte_pos = data.iter().position(|&x| x == target);
     byte_pos.map(|p| p + start)
 }
 
-/// Extracts the raw bytes of the "info" dictionary from a torrent file.
-///
-/// This is needed for computing the info hash (SHA1 of the info dictionary bytes).
-/// The function parses the top-level dictionary and captures the raw bytes
-/// when it encounters the "info" key.
-///
-/// # Arguments
-/// * `data` - The raw bytes of the torrent file
-///
-/// # Returns
-/// * `Ok(Vec<u8>)` - The raw bytes of the info dictionary (including 'd' and 'e')
-/// * `Err(String)` - If parsing fails or info dictionary is not found
-///
-/// # Example
-/// ```
-/// use bitcrab_bencode::extract_info_bytes;
-///
-/// let torrent_data = b"d4:infod4:name4:test12:piece lengthi16384eee";
-/// let info_bytes = extract_info_bytes(torrent_data).unwrap();
-/// // info_bytes contains: b"d4:name4:test12:piece lengthi16384ee"
-/// ```
-pub fn extract_info_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
+/// Extract the raw bytes of the `info` dictionary from a torrent file.
+/// Used to compute the info hash (SHA1 of this slice).
+pub fn extract_info_bytes(data: &[u8]) -> Result<Vec<u8>, BencodeError> {
     if data.is_empty() || data[0] != b'd' {
-        return Err("Torrent file must start with a dictionary".to_string());
+        return Err(BencodeError::InvalidStructure);
     }
 
-    let mut pos = 1; // skip 'd'
+    let mut pos = 1;
 
     while pos < data.len() && data[pos] != b'e' {
-        // Parse key
         let (key_value, new_pos) = parse_string(data, pos)?;
         let key = if let BencodeValue::String(v) = key_value {
-            String::from_utf8(v).map_err(|_| "Dict key must be a valid utf-8 string".to_string())?
+            String::from_utf8(v).map_err(|_| BencodeError::InvalidDictKey)?
         } else {
-            return Err("Dictionary key must be string".to_string());
+            return Err(BencodeError::InvalidDictKey);
         };
 
-        // Save start position of value
         let value_start = new_pos;
 
-        // Parse value to find its end position
         let (_, value_end) = parse_bencode_recursive(data, new_pos)?;
 
-        // If this is the "info" key, return raw bytes
         if key == "info" {
+            // Return the raw bytes of the info dict, not the parsed value.
             return Ok(data[value_start..value_end].to_vec());
         }
 
         pos = value_end;
     }
 
-    Err("Missing 'info' dictionary in torrent file".to_string())
+    Err(BencodeError::MissingInfoDict)
 }
 
 #[cfg(test)]
