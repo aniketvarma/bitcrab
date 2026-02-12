@@ -1,5 +1,3 @@
-//! Unit tests for the bitcrab-bencode crate
-
 use super::*;
 
 #[test]

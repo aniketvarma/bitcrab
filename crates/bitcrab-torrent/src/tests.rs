@@ -1,10 +1,7 @@
-//! Unit tests for the bitcrab-torrent crate
-
 use super::*;
 use std::io::Write;
 use tempfile::NamedTempFile;
 
-/// Helper to create a temporary torrent file with given bencode data
 fn create_temp_torrent(data: &[u8]) -> NamedTempFile {
     let mut file = NamedTempFile::new().unwrap();
     file.write_all(data).unwrap();
@@ -14,7 +11,6 @@ fn create_temp_torrent(data: &[u8]) -> NamedTempFile {
 
 #[test]
 fn test_parse_single_file_torrent() {
-    // http://tracker.com = 18 chars
     let data = b"d8:announce18:http://tracker.com4:infod6:lengthi1024e4:name8:test.txt12:piece lengthi16384e6:pieces20:AAAAAAAAAAAAAAAAAAAAee";
     let file = create_temp_torrent(data);
 
@@ -31,7 +27,6 @@ fn test_parse_single_file_torrent() {
 
 #[test]
 fn test_parse_multi_file_torrent() {
-    // Multi-file torrent with "files" list instead of "length"
     let data = b"d8:announce18:http://tracker.com4:infod5:filesld6:lengthi100e4:pathl5:a.txteed6:lengthi200e4:pathl3:sub5:b.txteee4:name7:my_data12:piece lengthi16384e6:pieces20:BBBBBBBBBBBBBBBBBBBBee";
     let file = create_temp_torrent(data);
 
@@ -57,9 +52,7 @@ fn test_info_hash_is_computed() {
 
     let torrent = TorrentFile::from_file(file.path().to_path_buf()).unwrap();
 
-    // Info hash should be 20 bytes
     assert_eq!(torrent.info_hash.len(), 20);
-    // Info hash should not be all zeros
     assert_ne!(torrent.info_hash, [0u8; 20]);
 }
 
@@ -84,7 +77,6 @@ fn test_missing_info_dict() {
 
 #[test]
 fn test_invalid_pieces_length() {
-    // Pieces should be multiple of 20 bytes, here it's 19
     let data = b"d8:announce18:http://tracker.com4:infod6:lengthi1024e4:name8:test.txt12:piece lengthi16384e6:pieces19:AAAAAAAAAAAAAAAAAAAee";
     let file = create_temp_torrent(data);
 
@@ -127,5 +119,5 @@ fn test_total_size_multi_file() {
     let file = create_temp_torrent(data);
 
     let torrent = TorrentFile::from_file(file.path().to_path_buf()).unwrap();
-    assert_eq!(torrent.total_size(), 300); // 100 + 200
+    assert_eq!(torrent.total_size(), 300);
 }

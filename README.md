@@ -1,126 +1,98 @@
-# BitCrab 🦀
+# BitCrab
 
-**BitCrab** is a functional BitTorrent client CLI built from scratch in **Rust**. It implements the core BitTorrent protocol (BEP 3) for downloading files from peers.
+A command-line BitTorrent client written in Rust. Implements the peer wire protocol, bencode parsing, and both HTTP and UDP tracker support from scratch.
 
-## ✨ Features
-
-- 📄 Parse `.torrent` files (Bencode format)
-- 🔍 Communicate with HTTP and UDP trackers (BEP 15)
-- 🌐 Support for `announce-list` fallback with automatic retry
-- 🤝 Connect to peers using BitTorrent protocol
-- 📦 Download pieces in parallel from multiple peers
-- ✅ Verify downloaded pieces with SHA1 hashing
-- 🔄 Automatic piece distribution across peer workers
-- ⏱️ Timeout detection and piece requeuing
-- 💾 Write completed downloads to disk
-- � Multi-file torrent support with directory structure creation
-- �🔒 Security validations (transaction IDs, response validation)
-- 🎯 Detailed error reporting for debugging tracker/protocol issues
-
-## 🚀 Quick Start
-
-### Build
+## Usage
 
 ```bash
 cargo build --release
+./target/release/bitcrab path/to/file.torrent
 ```
 
-### Run
+BitCrab contacts the tracker, connects to peers, downloads and verifies all pieces, then writes to disk.
 
-```bash
-cargo run --release <path/to/torrent/file>
+## How it works
+
+```
+.torrent file
+     │
+     ▼
+Parse torrent (name, piece hashes, tracker URLs)
+     │
+     ▼
+Contact tracker ──► get list of peers (ip:port)
+     │
+     ▼
+Spawn one task per peer ──────────────────────────────┐
+     │                                                 │
+     ▼                                                 ▼
+TCP handshake                               DownloadManager (single task)
+     │                                                 │
+     ▼                                                 │
+RequestJob ─────────────────────────────────► assign piece + mark in_progress
+     │                                                 │
+     ▼                                         (every 10s: move pieces
+Download piece data                            stuck > 30s back to pending)
+     │                                                 │
+     ▼                                                 ▼
+SubmitPiece ────────────────────────────────► verify SHA1
+                                                       │
+                                                ┌──────┴──────┐
+                                              pass           fail
+                                                │              │
+                                             save it       back to pending
+
+all pieces done ──► write to disk ──► exit
 ```
 
-## 📁 Project Structure
+## What it does
+
+- Downloads torrents from `.torrent` files
+- Supports HTTP, HTTPS, and UDP trackers (falls back automatically if one fails)
+- Connects to multiple peers concurrently
+- Verifies each piece with SHA1 before saving
+- Handles multi-file torrents with proper directory layout
+- Requeues pieces from peers that stall or disconnect
+- Automatically retries failed downloads (up to 3 attempts) with exponential backoff
+
+## Protocols
+
+**BEP 3 — Peer wire protocol**
+Peers communicate over TCP. After a handshake that exchanges info hash and peer ID, they send messages like `bitfield` (what pieces you have), `request` (ask for a 16KB block), and `piece` (the actual data). BitCrab implements these to download piece by piece from multiple peers simultaneously.
+
+**BEP 3 — Bencode**
+The `.torrent` file format uses bencode — a simple encoding for strings, integers, lists, and dicts. BitCrab parses this from scratch to extract the tracker URLs, piece hashes, and file layout.
+
+**BEP 15 — UDP tracker protocol**
+Most trackers use UDP for efficiency. The protocol has two steps: a connect request (to get a connection ID) followed by an announce request (to get peers). Transaction IDs are used to match responses to requests and prevent spoofing.
+
+## What it doesn't do
+
+- No seeding — download only
+- No DHT — needs a tracker
+- No magnet links — needs a `.torrent` file
+- No selective downloads — downloads everything
+
+## Project structure
 
 ```
 bitcrab/
 ├── crates/
-│   ├── bitcrab-bencode/    # Bencode format parser
-│   ├── bitcrab-torrent/    # .torrent file parser
-│   ├── tracker/            # Tracker communication (HTTP & UDP)
-│   ├── peer-protocol/      # Peer protocol implementation
-│   └── manager/            # Download manager (piece distribution & file I/O)
+│   ├── bitcrab-bencode/    # Bencode parser
+│   ├── bitcrab-torrent/    # Torrent file parser
+│   ├── tracker/            # HTTP & UDP tracker client
+│   ├── peer-protocol/      # Peer wire protocol
+│   └── manager/            # Download coordinator
 └── src/
-    └── main.rs             # CLI application
+    └── main.rs
 ```
 
-## 🏗️ Architecture
+## Running tests
 
-### Core Components
+```bash
+cargo test
+```
 
-- **Bencode Parser**: Decodes `.torrent` files into structured data
-- **Tracker Client**: Contacts trackers to get peer lists
-- **Download Manager**: Coordinates piece downloads across multiple peers
-- **Peer Connection**: Handles BitTorrent protocol handshake and messaging
-- **Piece Verification**: Validates downloaded pieces using SHA1 hashes
-
-### How It Works
-
-1. **Parse torrent**: Extract metadata (announce URLs, info hash, pieces) from `.torrent` file
-2. **Contact trackers**: Try primary tracker, fallback to announce-list if needed
-   - Supports HTTP/HTTPS (BEP 3) and UDP (BEP 15) protocols
-   - Validates responses and provides detailed error messages
-3. **Handshake with peers**: Connect to peers from tracker response
-4. **Piece assignment**: Manager distributes pieces to available peers based on their bitfield
-5. **Download blocks**: Each peer downloads pieces block-by-block (16KB blocks)
-6. **Verify pieces**: SHA1 hash validation for each completed piece
-   - Piece index bounds checking to prevent malicious data
-   - Data length validation before hashing
-   - Invalid pieces automatically requeued
-7. **Retry mechanism**: Automatic timeout detection and piece requeuing (30-second timeout per block)
-8. **Write to disk**: Save completed file(s) when all pieces downloaded and verified
-   - Single-file: writes all pieces to one file
-   - Multi-file: creates directory structure and splits pieces across files
-
-## 🧪 Testing Strategy
-
-This project focuses on integration testing through actual torrent downloads.
-Unit tests are included for:
-- Bencode encoding/decoding (`bitcrab-bencode`)
-- Torrent file parsing (`bitcrab-torrent`)
-- Tracker response parsing (`tracker`)
-- Bitfield operations (`manager`)
-
-Complex async networking and state management are verified through
-end-to-end testing with real torrents.
-
-## 🛠️ Technologies
-
-- **Rust** - Systems programming language
-- **Tokio** - Async runtime for concurrent networking
-- **SHA1** - Cryptographic hashing for piece verification
-- **Reqwest** - HTTP client for tracker communication
-- **Thiserror** - Ergonomic error handling
-- **Tokio-util** - Codec utilities for framed message parsing
-
-## 📚 BitTorrent Protocol Implementation
-
-Implements core features from:
-- **BEP 3**: The BitTorrent Protocol Specification (HTTP trackers, peer protocol)
-- **BEP 15**: UDP Tracker Protocol
-  - Connection handshake with magic constant
-  - Announce requests with transaction ID validation
-  - Binary peer list parsing (compact format)
-  - Error response handling (action=3)
-- **Peer Wire Protocol**:
-  - Handshake with info hash verification
-  - Keep-alive, choke/unchoke, interested/not interested
-  - Have, bitfield, request, piece, cancel messages
-- **Security & Validation**:
-  - Transaction ID verification to prevent spoofing
-  - Response length validation before parsing
-  - SHA1 hash verification for all downloaded pieces
-  - Piece index bounds checking to prevent out-of-bounds access
-  - Piece data length validation before hashing
-  - Timeout handling for stalled downloads (30s per block, 10s requeue check)
-  - Automatic abort of peer connections when download completes
-
-
-## 📝 License
+## License
 
 MIT
-
-## 👤 Author
-
-Aniket Varma

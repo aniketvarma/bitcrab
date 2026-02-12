@@ -56,7 +56,7 @@ fn test_handshake_invalid_length() {
 #[test]
 fn test_handshake_invalid_pstrlen() {
     let mut bytes = vec![0u8; 68];
-    bytes[0] = 20; // Invalid protocol string length
+    bytes[0] = 20;
 
     let result = Handshake::from_bytes(&bytes);
 
@@ -96,7 +96,6 @@ fn test_piece_creation() {
 
 #[test]
 fn test_peer_message_variants() {
-    // Test that message variants can be created
     let _keep_alive = PeerMessage::KeepAlive;
     let _choke = PeerMessage::Choke;
     let _unchoke = PeerMessage::Unchoke;
